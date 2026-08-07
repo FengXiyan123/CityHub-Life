@@ -1,10 +1,10 @@
 package com.cityhub;
 
-import com.cityhub.entity.Shop;
-import com.cityhub.service.impl.ShopServiceImpl;
-import com.cityhub.utils.CacheClient;
-import com.cityhub.utils.RedisConstants;
-import com.cityhub.utils.RedisIdWorker;
+import com.cityhub.shop.entity.Shop;
+import com.cityhub.shop.service.impl.ShopServiceImpl;
+import com.cityhub.common.utils.CacheClient;
+import com.cityhub.common.constant.RedisConstants;
+import com.cityhub.common.utils.RedisIdWorker;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.geo.Point;
@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
-import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
+import static com.cityhub.common.constant.RedisConstants.SHOP_GEO_KEY;
 
 @SpringBootTest
 class CityHubApplicationTests {

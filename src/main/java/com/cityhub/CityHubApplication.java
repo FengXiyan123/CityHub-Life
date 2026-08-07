@@ -7,7 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.EnableAspectJAutoProxy;
 
 @EnableAspectJAutoProxy(exposeProxy = true)
-@MapperScan("com.cityhub.mapper")
+@MapperScan({"com.cityhub.blog.mapper", "com.cityhub.follow.mapper", "com.cityhub.shop.mapper", "com.cityhub.user.mapper", "com.cityhub.voucher.mapper"})
 @EnableRabbit
 @SpringBootApplication
 public class CityHubApplication {

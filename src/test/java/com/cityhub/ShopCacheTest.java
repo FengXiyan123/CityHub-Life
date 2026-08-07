@@ -1,9 +1,9 @@
 package com.cityhub;
 
-import com.cityhub.entity.Shop;
-import com.cityhub.service.IShopService;
-import com.cityhub.utils.CacheClient;
-import com.cityhub.utils.RedisConstants;
+import com.cityhub.shop.entity.Shop;
+import com.cityhub.shop.service.IShopService;
+import com.cityhub.common.utils.CacheClient;
+import com.cityhub.common.constant.RedisConstants;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
