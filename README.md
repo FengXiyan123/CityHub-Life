@@ -2,6 +2,14 @@
 
 基于 Spring Boot + MyBatis-Plus + Redis + RabbitMQ 的本地生活服务平台后端，功能涵盖商铺浏览、探店博客、用户社交、秒杀优惠券。
 
+[![Java](https://img.shields.io/badge/Java-8-orange?logo=openjdk&logoColor=white)](https://www.oracle.com/java/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-2.3.12-brightgreen?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
+[![MyBatis-Plus](https://img.shields.io/badge/MyBatis--Plus-3.4.3-blue)](https://baomidou.com/)
+[![Redis](https://img.shields.io/badge/Redis-red?logo=redis&logoColor=white)](https://redis.io/)
+[![RabbitMQ](https://img.shields.io/badge/RabbitMQ-orange?logo=rabbitmq&logoColor=white)](https://www.rabbitmq.com/)
+[![MySQL](https://img.shields.io/badge/MySQL-8.0-blue?logo=mysql&logoColor=white)](https://www.mysql.com/)
+[![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
+
 ---
 
 ## 技术选型 — 从问题到方案
