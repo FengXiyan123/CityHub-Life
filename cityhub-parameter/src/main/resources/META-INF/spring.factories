@@ -1,0 +1,4 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+  com.cityhub.environment.SpringEnvironment
+org.springframework.context.ApplicationContextInitializer=\
+  com.cityhub.core.SpringUtil

@@ -1,117 +1,64 @@
 # CityHub-Life
 
-基于 Spring Boot + MyBatis-Plus + Redis + RabbitMQ 的本地生活服务平台后端，功能涵盖商铺浏览、探店博客、用户社交、秒杀优惠券。
+CityHub-Life 是一个正在重构的本地生活服务项目，围绕商铺查询、探店笔记、用户关注和优惠券订单组织业务。后端使用 Java 17、Spring Boot 3、MyBatis-Plus 和 ShardingSphere-JDBC；前端使用 Vue 3、Vite、Pinia 和 Element Plus。
 
-[![Java](https://img.shields.io/badge/Java-8-orange?logo=openjdk&logoColor=white)](https://www.oracle.com/java/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-2.3.12-brightgreen?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
-[![MyBatis-Plus](https://img.shields.io/badge/MyBatis--Plus-3.4.3-blue)](https://baomidou.com/)
-[![Redis](https://img.shields.io/badge/Redis-red?logo=redis&logoColor=white)](https://redis.io/)
-[![RabbitMQ](https://img.shields.io/badge/RabbitMQ-orange?logo=rabbitmq&logoColor=white)](https://www.rabbitmq.com/)
-[![MySQL](https://img.shields.io/badge/MySQL-8.0-blue?logo=mysql&logoColor=white)](https://www.mysql.com/)
-[![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
+**当前状态：** 后端主代码可以编译，但还不能完成前后端业务联调。例如，前端已调用 `/user/login`，而后端尚无对应的控制器，[登录服务](cityhub-core-service/src/main/java/com/cityhub/service/impl/UserServiceImpl.java)也尚未实现。
 
----
+## 项目结构
 
-## 技术选型 — 从问题到方案
+后端根项目为 [`com.cityhub:cityhub-life`](pom.xml)。它直接聚合 8 个模块，加上嵌套的子模块共 20 个。`cityhub-vue3` 和 `sql` 独立于 Maven 构建。
 
-### 1. 数据库性能瓶颈 → Redis 缓存
+| 目录 | 用途 |
+| --- | --- |
+| [`cityhub-core-service`](cityhub-core-service/) | Spring Boot 启动入口，包含业务实体、Mapper、服务接口及实现。 |
+| [`cityhub-common`](cityhub-common/) | 公共常量、枚举、异常和工具类。 |
+| [`cityhub-parameter`](cityhub-parameter/) | 优惠券、订单和订阅等业务使用的 DTO、VO。 |
+| [`cityhub-sharding`](cityhub-sharding/) | 分库分表相关依赖和兼容代码；实际分片规则在核心服务中。 |
+| [`cityhub-id-generator-framework`](cityhub-id-generator-framework/) | 分布式 ID 生成器模块，待实现。 |
+| [`cityhub-mq-framework`](cityhub-mq-framework/) | 消息公共组件、生产者和消费者的模块骨架。 |
+| [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | Redis 公共组件、操作封装和限流模块骨架。 |
+| [`cityhub-redisson-framework`](cityhub-redisson-framework/) | 分布式锁、布隆过滤器、防重复执行和延迟队列等模块骨架。 |
+| [`cityhub-vue3`](cityhub-vue3/) | 商铺、探店笔记和用户页面。 |
+| [`sql`](sql/) | 本地开发用的 MySQL 建库脚本和两个分库的数据脚本。 |
 
-**问题**：商铺信息、优惠券等热点数据频繁查询 MySQL，数据库压力大，响应慢。
+## 编译后端
 
-**方案**：引入 Redis 缓存热点数据，设计三级防护：
+在根 `pom.xml` 所在目录执行以下命令。先用 `mvn -v` 确认 Maven 使用的是 JDK 17。仅编译主代码不需要启动 MySQL、Redis 或 Kafka。
 
-| 场景 | 问题 | 手段 |
-|------|------|------|
-| 缓存穿透 | 恶意查询不存在的数据绕过缓存直击数据库 | 空值缓存：查不到的 key 也缓存空值，短期有效 |
-| 缓存击穿 | 热点 key 过期瞬间大量请求涌入数据库 | 互斥锁：只让一个线程重建缓存；逻辑过期：旧数据先返回，异步重建 |
-| 缓存雪崩 | 大量 key 同时过期 | TTL 加随机偏移，避免集中失效 |
-
-**提升**：数据库访问降低 90%+，接口响应从数十 ms 降至个位数 ms。
-
----
-
-### 2. 按距离搜商铺 → Redis GEO
-
-**问题**：用户需要查找附近商铺，MySQL 无法高效处理地理空间距离计算。
-
-**方案**：将商铺坐标存入 Redis GEO 数据结构，利用 `GEOSEARCH` 按经纬度查询 5km 内商铺并返回距离排序。
-
-**提升**：地理位置查询由 O(n) 降至 O(log n)，无需引入 PostGIS 等重型扩展。
-
----
-
-### 3. 秒杀超卖 + 一人一单 → Lua 脚本原子操作
-
-**问题**：秒杀场景下，查询库存和扣减库存分两步执行，并发时会出现超卖；同时要保证一人一单。
-
-**方案**：将"校验库存 → 校验重复下单 → 扣库存 → 记录用户"四步写入一个 Lua 脚本，在 Redis 中一次性原子执行，返回不同错误码区分失败原因。
-
-```lua
--- 一次 Redis 调用完成：库存检查 + 重复判断 + 库存扣减 + 用户记录
+```sh
+mvn -v
+mvn validate
+mvn compile
 ```
 
-**提升**：杜绝超卖，校验逻辑网络开销从多次 Redis 往返降为一次，秒杀 TPS 提升数十倍。
+`validate` 和 `compile` 已在 JDK 17 下通过。完整测试目前会停在测试编译阶段：[Redis 限流测试](cityhub-redis-tool-framework/cityhub-redis-rate-limit-framework/src/test/java/com/cityhub/RedisRateLimitHandlerTest.java)引用的 `RateLimitHandler` 和 `RateLimitScene` 尚未实现。
 
----
+## 初始化本地数据库
 
-### 4. 秒杀写库压力 → RabbitMQ 异步削峰
+**仅在新建的开发库或可覆盖的测试库中导入。** 两个分库脚本都包含 `DROP TABLE IF EXISTS`，重新执行会替换同名表及其数据。以下命令从项目根目录执行，把 `YOUR_MYSQL_USER` 换成有建库、建表权限的本地 MySQL 用户名；`-p` 会提示输入密码。
 
-**问题**：秒杀成功后的订单写入 MySQL，高并发下数据库连接池耗尽、写入延迟飙升。
+```sh
+mysql -h 127.0.0.1 -P 3306 -u YOUR_MYSQL_USER -p < sql/1_create_database.sql
+mysql -h 127.0.0.1 -P 3306 -u YOUR_MYSQL_USER -p < sql/cityhub_0.sql
+mysql -h 127.0.0.1 -P 3306 -u YOUR_MYSQL_USER -p < sql/cityhub_1.sql
+```
 
-**方案**：Redis 抢券成功后，将订单消息发送 RabbitMQ，异步消费写入 MySQL。普通队列消费失败后 10s 转入死信队列兜底重试，消费者端做幂等判断（订单 ID 查重）。
+[ShardingSphere 配置](cityhub-core-service/src/main/resources/shardingsphere.yaml)将 `ds_0`、`ds_1` 分别映射到 `cityhub_0`、`cityhub_1`。导入后，请把两个数据源的连接地址和账号调整为本机配置。[应用配置](cityhub-core-service/src/main/resources/application.yml)中，后端端口为 `8081`，Redis 默认为 `127.0.0.1:6379`，Kafka 默认为 `localhost:9092`。
 
-**提升**：解耦抢券与写库，数据库写入压力可控；死信队列保证订单不丢失。
+## 本地开发入口
 
----
+**后端：** 在 IntelliJ IDEA 中用根 `pom.xml` 导入整个项目，选择 `cityhub-core-service` 模块，运行 [`CityHubLifeApplication`](cityhub-core-service/src/main/java/com/cityhub/CityHubLifeApplication.java) 的 `main` 方法。
 
-### 5. 分布式场景下的并发互斥 → Redisson + 自定义 Lua 锁
+**前端：** 安装 Node.js 和 pnpm 后，从项目根目录执行：
 
-**问题**：多实例部署时，JVM 级别的锁失效，缓存重建等操作需要跨实例互斥。
+```sh
+cd cityhub-vue3
+pnpm install
+pnpm dev
+```
 
-**方案**：
-- **Redisson**：封装了 WatchDog 自动续期、可重入锁，API 贴近 JDK `Lock` 接口
-- **自定义锁**（`SimpleRedisLock`）：基于 `SETNX` + Lua 脚本释放，释放时校验线程标识防止误删他人锁
+打开终端中 Vite 输出的本地地址。[开发代理](cityhub-vue3/vite.config.js)会把 `/api` 请求转发到 `http://localhost:8081` 并去掉 `/api` 前缀；页面可以独立开发，接口联调取决于相应后端业务的实现进度。
 
-**提升**：分布式环境下保证关键操作互斥，WatchDog 避免业务未完成锁已过期。
+## 许可证
 
----
-
-### 6. 点赞排序 + 关注 Feed 流 → Redis ZSet
-
-**问题**：博文点赞需要按时间排序展示最早点赞的用户；用户关注的博主发新笔记，需要推送给粉丝并支持时间线滚动查询。
-
-**方案**：
-- **点赞**：`ZADD blog:liked:{id} userId timestamp`，按 score（时间戳）排序取 Top5
-- **Feed 流**：发笔记时写入所有粉丝的收件箱 `ZADD feed:{followerId} blogId timestamp`，粉丝按 `ZREVRANGEBYSCORE` 滚动分页
-
-**提升**：点赞排序和 Feed 流查询均为 O(log n)，无需 MySQL `ORDER BY time` 全表扫描。
-
----
-
-### 7. 用户签到统计 → Redis BitMap
-
-**问题**：签到数据日积月累，用 MySQL 存储会产生大量行，统计"连续签到天数"需要复杂 SQL。
-
-**方案**：以用户 ID + 年月为 key，每个 bit 代表当天是否签到。`SETBIT` 签到，`BITFIELD` 取整月签到位图，位运算遍历统计连续 1 的个数。
-
-**提升**：一个月签到仅占 31 bit（约 4 字节），1 亿用户也不过几百 MB；连续天数统计全程位运算，极快。
-
----
-
-### 8. 分布式全局唯一 ID → Redis 自增 + 时间戳
-
-**问题**：订单 ID 需要全局唯一且递增，数据库自增在分库分表或高并发下有瓶颈。
-
-**方案**：`RedisIdWorker` 采用 Snowflake 变体：高 32 位为当前时间戳（相对基准时间），低 32 位为 Redis `INCR` 序列号，按天划分 key 自动重置序列号。
-
-**提升**：全局唯一、趋势递增、不依赖数据库，单机每秒可生成数百万 ID。
-
----
-
-### 9. 无状态会话认证 → Token + Redis Hash
-
-**问题**：传统 `HttpSession` 依赖应用服务器内存，分布式部署时需做 Session 共享，扩展性差。
-
-**方案**：登录后生成 UUID Token，用户信息存 Redis Hash，客户端每次请求携带 Token。`RefreshTokenInterceptor` 拦截请求刷新 TTL 并存入 ThreadLocal，`LoginInterceptor` 校验登录态。
-
-**提升**：无状态认证，方便水平扩展，Token 30 分钟无操作自动续期。
+[Apache License 2.0](LICENSE)
