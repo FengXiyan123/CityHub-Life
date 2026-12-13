@@ -5,6 +5,7 @@ import com.cityhub.bloom.BloomFilterHandlerFactory;
 import com.cityhub.cache.SeckillVoucherLocalCache;
 import com.cityhub.entity.SeckillVoucher;
 import com.cityhub.entity.Voucher;
+import com.cityhub.enums.BaseCode;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
@@ -19,6 +20,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.BeanUtils;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.cityhub.constant.Constant.BLOOM_FILTER_HANDLER_VOUCHER;
 import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_LOCK;
+import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_STOCK_LOCK;
 import static com.cityhub.utils.RedisConstants.CACHE_NULL_TTL;
 import static com.cityhub.utils.RedisConstants.LOCK_SECKILL_VOUCHER_KEY;
 
@@ -45,6 +48,7 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final ServiceLockTool serviceLockTool;
     private final VoucherMapper voucherMapper;
+    private final StringRedisTemplate stringRedisTemplate;
     
     @Override
     public SeckillVoucherFullModel queryByVoucherId(Long voucherId) {
@@ -130,13 +134,40 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
     }
     
     @Override
-    public void loadVoucherStock(Long voucherId){
-       
+    public void loadVoucherStock(Long voucherId) {
+        RedisKeyBuild stockKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, voucherId);
+        if (redisCache.hasKey(stockKey)) {
+            return;
+        }
+        if (!bloomFilterHandlerFactory.get(BLOOM_FILTER_HANDLER_VOUCHER).contains(voucherId)) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
+        }
+
+        // 只有冷加载需要独占库存锁；消费端持同名读锁直到数据库提交且待处理标记移除。
+        RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
+        serviceLockTool.acquire(lock);
+        try {
+            if (redisCache.hasKey(stockKey)) {
+                return;
+            }
+            SeckillVoucher sale = baseMapper.findByVoucherId(voucherId);
+            if (sale == null) {
+                throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
+            }
+            // 库存失效时可能仍有排队中的抢购，不能把这些额度重新发放。
+            RedisKeyBuild pending = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, voucherId);
+            Long reserved = stringRedisTemplate.opsForZSet().zCard(redisCache.fullKey(pending));
+            long available = Math.max(0L, sale.getStock() - reserved);
+            long seconds = Math.max(1L, Duration.between(LocalDateTime.now(), sale.getEndTime()).getSeconds());
+            redisCache.setIfAbsent(stockKey, Long.toString(available), seconds, TimeUnit.SECONDS);
+        } finally {
+            lock.unlock();
+        }
     }
     
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean rollbackStock(final Long voucherId) {
-        return false;
+        return baseMapper.rollbackStock(voucherId) == 1;
     }
 }

@@ -6,9 +6,11 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static com.cityhub.constant.Constant.SPRING_INJECT_PREFIX_DISTINCTION_NAME;
@@ -58,7 +60,16 @@ public class RedisCache {
         redis.delete(Arrays.stream(keys).map(this::fullKey).toList());
     }
 
-    private String fullKey(RedisKeyBuild key) {
+    public boolean setIfAbsent(RedisKeyBuild key, String value, long ttl, TimeUnit unit) {
+        return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(fullKey(key), value, ttl, unit));
+    }
+
+    /** 脚本和普通读写必须共用前缀，所有参数按字符串传递，避免长整型 ID 丢失精度。 */
+    public <T> T execute(RedisScript<T> script, List<RedisKeyBuild> keys, String... args) {
+        return redis.execute(script, keys.stream().map(this::fullKey).toList(), (Object[]) args);
+    }
+
+    public String fullKey(RedisKeyBuild key) {
         return prefix + key.getRelKey();
     }
 }

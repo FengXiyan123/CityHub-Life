@@ -20,6 +20,10 @@ public interface SeckillVoucherMapper extends BaseMapper<SeckillVoucher> {
 
     @Select("SELECT * FROM tb_seckill_voucher WHERE voucher_id = #{voucherId}")
     SeckillVoucher findByVoucherId(@Param("voucherId") Long voucherId);
+
+    @Update("UPDATE tb_seckill_voucher SET stock = stock - 1, update_time = NOW() "
+            + "WHERE voucher_id = #{voucherId} AND stock > 0")
+    int deductStock(@Param("voucherId") Long voucherId);
    
     @Update("UPDATE tb_seckill_voucher SET stock = stock + 1,update_time = NOW() WHERE voucher_id = #{voucherId}")
     Integer rollbackStock(@Param("voucherId")Long voucherId);
