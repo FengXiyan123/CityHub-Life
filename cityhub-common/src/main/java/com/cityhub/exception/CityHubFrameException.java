@@ -24,6 +24,7 @@ public class CityHubFrameException extends BaseException {
 
 	public CityHubFrameException(String message) {
 		super(message);
+		this.message = message;
 	}
 	
 	public CityHubFrameException(Integer code, String message) {

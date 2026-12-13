@@ -16,8 +16,8 @@ CityHub-Life 是一个正在重构的本地生活服务项目，围绕商铺查�
 | [`cityhub-sharding`](cityhub-sharding/) | 分库分表相关依赖和兼容代码；实际分片规则在核心服务中。 |
 | [`cityhub-id-generator-framework`](cityhub-id-generator-framework/) | 分布式 ID 生成器模块，待实现。 |
 | [`cityhub-mq-framework`](cityhub-mq-framework/) | 消息公共组件、生产者和消费者的模块骨架。 |
-| [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | Redis 公共组件、操作封装和限流模块骨架。 |
-| [`cityhub-redisson-framework`](cityhub-redisson-framework/) | 分布式锁、布隆过滤器、防重复执行和延迟队列等模块骨架。 |
+| [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | `RedisKeyManage` 定义键模板，`RedisKeyBuild` 生成业务键，`RedisCache` 负责读写和删除。限流模块待实现。 |
+| [`cityhub-redisson-framework`](cityhub-redisson-framework/) | 商铺和秒杀券共用的 ID 布隆过滤器，以及分布式锁、幂等、延迟队列等模块。 |
 | [`cityhub-vue3`](cityhub-vue3/) | 商铺、探店笔记和用户页面。 |
 | [`sql`](sql/) | 本地开发用的 MySQL 建库脚本和两个分库的数据脚本。 |
 
@@ -32,6 +32,23 @@ mvn compile
 ```
 
 `validate` 和 `compile` 已在 JDK 17 下通过。完整测试目前会停在测试编译阶段：[Redis 限流测试](cityhub-redis-tool-framework/cityhub-redis-rate-limit-framework/src/test/java/com/cityhub/RedisRateLimitHandlerTest.java)引用的 `RateLimitHandler` 和 `RateLimitScene` 尚未实现。
+
+## 商铺与秒杀券详情缓存
+
+| 接口 | 读取路径 | 过期策略 |
+| --- | --- | --- |
+| `GET /shop/{id}` | Redis → 商铺表 | 30 分钟，额外随机增加 0～59 秒 |
+| `GET /voucher/seckill/{id}` | Caffeine → Redis → 秒杀券表和优惠券表 | Redis 按活动结束时间过期，本地最多 60 秒、10,000 条；详情不提供实时库存 |
+
+从 [ShopServiceImpl.queryByIdV4](cityhub-core-service/src/main/java/com/cityhub/service/impl/ShopServiceImpl.java) 和 [SeckillVoucherServiceImpl.queryByVoucherId](cityhub-core-service/src/main/java/com/cityhub/service/impl/SeckillVoucherServiceImpl.java) 可以直接查看两条查询流程。启动时按每批 500 条加载两个布隆过滤器。过滤器就绪前放行查询；就绪后拦截确定不存在的 ID。缓存未命中时按 ID 加锁，拿到锁后再次检查详情和空值。等待锁超过 2 秒会返回繁忙，避免所有请求同时查库。
+
+只有数据库确认不存在时才写入独立的空值标记，Redis 保存 2 分钟。以券 21 为例，`cityhub:seckill:voucher:{21}`、`cityhub:seckill:voucher_null:{21}` 和 `cityhub:seckill:stock:{21}` 分别存放详情、空值标记和独立库存。三个键使用相同的 `{21}`，能在 Redis Cluster 的同一槽位内一起失效。
+
+业务写入使用 `saveShop`、`update`、`addSeckillVoucher` 和 `updateSeckillVoucher`，由 Spring 事务在提交后清理缓存。直接执行 SQL 会绕过过滤器和缓存维护，批量导入后应重新预热过滤器并清理受影响的缓存。
+
+秒杀券变更通过 [失效发布器](cityhub-core-service/src/main/java/com/cityhub/cache/SeckillVoucherCacheInvalidationPublisher.java) 清理当前实例和 Redis，再交给 [Kafka 生产者](cityhub-core-service/src/main/java/com/cityhub/kafka/producer/SeckillVoucherInvalidationProducer.java) 通知各实例。默认主题为 `cityhub-seckill_voucher_cache_invalidation_topic`，死信主题追加 `.DLQ`。若集群不允许自动建主题，请提前创建这两个主题。
+
+每个实例独立消费广播；发送失败时按 `cache.invalidation` 配置退避重试，[死信消费者](cityhub-core-service/src/main/java/com/cityhub/kafka/consumer/SeckillVoucherInvalidationDlqConsumer.java)仅审计，不自动重放。发送任务保存在进程内，最多同时处理 1,024 条；超限记录 `AUDIT` 和 `seckill_invalidation_overload`。进程异常退出、过载或 Kafka 故障可能导致漏收通知，本地缓存以短过期时间兜底。
 
 ## 初始化本地数据库
 
