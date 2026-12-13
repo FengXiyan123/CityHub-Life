@@ -33,3 +33,9 @@ build/
 .vscode/
 
 CLAUDE.md
+
+
+### Other ###
+
+application.yml
+shardingsphere.yaml
