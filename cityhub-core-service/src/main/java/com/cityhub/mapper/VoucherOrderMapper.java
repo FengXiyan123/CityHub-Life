@@ -1,6 +1,7 @@
 package com.cityhub.mapper;
 
 import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Param;
 import com.cityhub.entity.VoucherOrder;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -11,6 +12,10 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  * @author:FengXiyan
  **/
 public interface VoucherOrderMapper extends BaseMapper<VoucherOrder> {
+    @Select("SELECT * FROM tb_voucher_order WHERE user_id=#{userId} AND voucher_id=#{voucherId} AND status=#{status}")
+    VoucherOrder findNormal(@Param("userId") Long userId, @Param("voucherId") Long voucherId,
+                            @Param("status") Integer status);
+
     
     /**
      * 根据优惠券id和用户id删除数据

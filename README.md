@@ -15,7 +15,7 @@ CityHub-Life 是一个正在重构的本地生活服务项目，围绕商铺查�
 | [`cityhub-parameter`](cityhub-parameter/) | 优惠券、订单和订阅等业务使用的 DTO、VO。 |
 | [`cityhub-sharding`](cityhub-sharding/) | 分库分表相关依赖和兼容代码；实际分片规则在核心服务中。 |
 | [`cityhub-id-generator-framework`](cityhub-id-generator-framework/) | 分布式 ID 生成器模块，待实现。 |
-| [`cityhub-mq-framework`](cityhub-mq-framework/) | 消息公共组件、生产者和消费者的模块骨架。 |
+| [`cityhub-mq-framework`](cityhub-mq-framework/) | `MessageExtend` 封装消息 UUID、业务键、生产时间和载荷；具体抢购消息的收发在核心服务。 |
 | [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | `RedisKeyManage` 定义键模板，`RedisKeyBuild` 生成业务键，`RedisCache` 负责读写和删除。限流模块待实现。 |
 | [`cityhub-redisson-framework`](cityhub-redisson-framework/) | 商铺和秒杀券共用的 ID 布隆过滤器，以及分布式锁、幂等、延迟队列等模块。 |
 | [`cityhub-vue3`](cityhub-vue3/) | 商铺、探店笔记和用户页面。 |
@@ -49,6 +49,23 @@ mvn compile
 秒杀券变更通过 [失效发布器](cityhub-core-service/src/main/java/com/cityhub/cache/SeckillVoucherCacheInvalidationPublisher.java) 清理当前实例和 Redis，再交给 [Kafka 生产者](cityhub-core-service/src/main/java/com/cityhub/kafka/producer/SeckillVoucherInvalidationProducer.java) 通知各实例。默认主题为 `cityhub-seckill_voucher_cache_invalidation_topic`，死信主题追加 `.DLQ`。若集群不允许自动建主题，请提前创建这两个主题。
 
 每个实例独立消费广播；发送失败时按 `cache.invalidation` 配置退避重试，[死信消费者](cityhub-core-service/src/main/java/com/cityhub/kafka/consumer/SeckillVoucherInvalidationDlqConsumer.java)仅审计，不自动重放。发送任务保存在进程内，最多同时处理 1,024 条；超限记录 `AUDIT` 和 `seckill_invalidation_overload`。进程异常退出、过载或 Kafka 故障可能导致漏收通知，本地缓存以短过期时间兜底。
+
+## 异步优惠券抢购
+
+以下接口需要登录态，用户身份来自 `authorization` 请求头对应的会话。抢购接口返回的是**受理号**，只有查询到已提交的正常订单才表示购买成功。现有前端下单前还会请求动态令牌；令牌签发、限流、取消和候补发券属于后续模块。
+
+| POST 路径 | 参数 | 返回值 |
+| --- | --- | --- |
+| `/voucher-order/seckill/{id}` | 路径中的券 ID | Redis 预扣成功并提交异步发送后的订单号 |
+| `/voucher-order/get/seckill/voucher/order-id` | `{"orderId":"订单号"}` | 当前用户已落库的订单号，否则为空 |
+| `/voucher-order/get/seckill/voucher/order-id/by/voucher-id` | `{"voucherId":"券ID"}` | 当前用户购买该券的有效订单号，否则为空 |
+
+1. [抢购服务](cityhub-core-service/src/main/java/com/cityhub/service/impl/VoucherOrderServiceImpl.java)校验会员等级，按需加载库存。[预扣脚本](cityhub-core-service/src/main/resources/lua/seckillVoucher.lua)使用 Redis 时间校验活动窗口，在同一槽位完成库存扣减、已购标记、扣减流水和待确认记录。
+2. [订单消费者](cityhub-core-service/src/main/java/com/cityhub/kafka/consumer/SeckillVoucherConsumer.java)使用固定消费组读取 `cityhub-seckill_voucher_topic`，核对 UUID 和预扣流水后，在事务中执行库存条件扣减、写订单、写路由及对账日志。提交后订单缓存保留 60 秒，过期后可按路由查库。若 Kafka 禁止自动建主题，需先创建该主题。
+3. 消息超过 `seckill.message-delay-ms`（默认 10 秒）、投递失败或消费失败时，[补偿组件](cityhub-core-service/src/main/java/com/cityhub/cache/RedisVoucherData.java)先查有效订单，再决定补确认、保留已购资格或撤销预扣。库存失效后按数据库库存减去尚未确认的数量重建。
+4. [待处理巡检](cityhub-core-service/src/main/java/com/cityhub/task/SeckillPendingTask.java)默认每 30 秒扫描一次，每张券每轮最多处理 100 条超时流水。回滚失败按 `seckill.rollback` 配置退避重试，耗尽后写 `tb_rollback_failure_log` 并上报指标。短信、邮件目前仅保留日志扩展点。
+
+库存、订单和路由可能落在不同库。当前工程使用 Spring 事务，未配置跨库 XA；跨库提交中断、Redis 数据丢失等场景仍需结合对账流水核验。
 
 ## 初始化本地数据库
 

@@ -20,8 +20,8 @@ public class UserInfoServiceImpl extends ServiceImpl<UserInfoMapper, UserInfo> i
     
     
     @Override
-    public UserInfo getByUserId(Long userId){
-        return null;
+    public UserInfo getByUserId(Long userId) {
+        return lambdaQuery().eq(UserInfo::getUserId, userId).one();
     }
     
     @Override

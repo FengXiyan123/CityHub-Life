@@ -10,6 +10,8 @@ import lombok.Data;
 @Data
 public class RedisTraceLogModel {
 
+    private String uuid;
+
     private String logType;
     
     private Long ts;

@@ -12,4 +12,6 @@ import com.cityhub.entity.VoucherOrderRouter;
 public interface IVoucherOrderRouterService extends IService<VoucherOrderRouter> {
     
     Long get(GetVoucherOrderRouterDto getVoucherOrderRouterDto);
+
+    VoucherOrderRouter findByOrderId(Long orderId);
 }
