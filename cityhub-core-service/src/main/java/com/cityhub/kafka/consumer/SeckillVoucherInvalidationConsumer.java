@@ -9,9 +9,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 
 import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_LOCK;
+import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_STOCK_LOCK;
 import static com.cityhub.kafka.SeckillVoucherInvalidationMessage.TOPIC;
 
 /**
@@ -29,7 +31,12 @@ public class SeckillVoucherInvalidationConsumer {
 
     @KafkaListener(topics = TOPIC, groupId = TOPIC + "-${random.uuid}",
             properties = "enable.auto.commit=false")
-    public void onMessage(String raw) {
+    public void onMessage(String raw, Acknowledgment acknowledgment) {
+        consumeRaw(raw);
+        acknowledgment.acknowledge();
+    }
+
+    private void consumeRaw(String raw) {
         var message = SeckillVoucherInvalidationMessage.parse(raw);
         if (message == null) {
             metrics.count("invalid_payload");
@@ -40,12 +47,24 @@ public class SeckillVoucherInvalidationConsumer {
             RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, message.voucherId());
             serviceLockTool.acquire(lock);
             try {
-                publisher.delCache(message.voucherId());
+                // 共享缓存已由写入节点更新。迟到的创建、补库存广播不能再次删除可售库存。
+                if ("create".equals(message.reason()) || "stock".equals(message.reason())) {
+                    publisher.invalidateLocal(message.voucherId());
+                } else {
+                    RLock stock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK,
+                            message.voucherId());
+                    serviceLockTool.acquire(stock);
+                    try {
+                        publisher.delCache(message.voucherId());
+                    } finally {
+                        stock.unlock();
+                    }
+                }
             } finally {
                 lock.unlock();
             }
         } catch (RuntimeException ex) {
-            metrics.count("consume_failures");
+            metrics.count("consume_failures", "error", ex.getClass().getSimpleName());
             log.error("失效广播消费失败 uuid={} voucherId={}", message.uuid(), message.voucherId(), ex);
             throw ex;
         }

@@ -30,6 +30,17 @@ public class SeckillVoucherCacheInvalidationPublisher {
         invalidationProducer.sendPayload(voucherId, reason);
     }
 
+    /** 创建、调整库存已在写锁内同步共享数据，只通知各实例淘汰本地快照。 */
+    public void publishLocalInvalidation(Long voucherId, String reason) {
+        invalidateLocal(voucherId);
+        invalidationProducer.sendPayload(voucherId, reason);
+    }
+
+    public void invalidateLocal(Long voucherId) {
+        localCache.invalidate(RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_TAG_KEY, voucherId).getRelKey());
+        localCache.invalidate(RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_NULL_TAG_KEY, voucherId).getRelKey());
+    }
+
     /** 发送端和消费端都在券写锁内执行；重复消费只删除缓存，不再广播。 */
     public void delCache(Long voucherId) {
         RedisKeyBuild detail = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_TAG_KEY, voucherId);

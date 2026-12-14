@@ -70,6 +70,14 @@ public class RedisVoucherData {
             end
             return 0
             """, Long.class);
+    private static final DefaultRedisScript<Long> RECOVER_CANCEL = new DefaultRedisScript<>("""
+            redis.call('ZREM', KEYS[1], ARGV[1])
+            if redis.call('HGET', KEYS[2], ARGV[2]) == ARGV[3] then
+                redis.call('HDEL', KEYS[2], ARGV[2])
+                redis.call('SREM', KEYS[3], ARGV[2])
+            end
+            return redis.call('DEL', KEYS[4])
+            """, Long.class);
     private final RedisCache redisCache;
     private final StringRedisTemplate redis;
     private final ServiceLockTool serviceLockTool;
@@ -148,13 +156,26 @@ public class RedisVoucherData {
         redis.opsForZSet().remove(key(SECKILL_PENDING_TAG_KEY, body.voucherId()), body.traceId().toString());
     }
 
+    /** 已取消的订单有自己的恢复流水。旧消息只需清理悬挂标记，不再扣库存或重复记账。 */
+    public boolean discardCancelled(SeckillVoucherMessage body) {
+        Long id = body.voucherId();
+        if (orderMapper.countWithStatus(body.orderId(), body.userId(), id, OrderStatus.CANCEL.getCode()) == 0) {
+            return false;
+        }
+        redisCache.execute(RECOVER_CANCEL, List.of(createRedisKey(SECKILL_PENDING_TAG_KEY, id),
+                        createRedisKey(SECKILL_CLAIM_OWNER_TAG_KEY, id), createRedisKey(SECKILL_USER_TAG_KEY, id),
+                        createRedisKey(SECKILL_STOCK_TAG_KEY, id)),
+                body.traceId().toString(), body.userId().toString(), body.orderId().toString());
+        return true;
+    }
+
     public void cancelCommitted(VoucherOrder order, long traceId, int beforeQty) {
         long id = order.getVoucherId();
         redisCache.del(createRedisKey(DB_SECKILL_ORDER_KEY, order.getId()));
         redisCache.execute(CANCEL, List.of(createRedisKey(SECKILL_STOCK_TAG_KEY, id),
                         createRedisKey(SECKILL_USER_TAG_KEY, id), createRedisKey(SECKILL_SUBSCRIBE_USER_TAG_KEY, id),
                         createRedisKey(SECKILL_SUBSCRIBE_ZSET_TAG_KEY, id), createRedisKey(SECKILL_SUBSCRIBE_STATUS_TAG_KEY, id),
-                        createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, id)),
+                        createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, id), createRedisKey(SECKILL_CLAIM_OWNER_TAG_KEY, id)),
                 order.getUserId().toString(), Long.toString(traceId), order.getId().toString(), Long.toString(id),
                 Integer.toString(beforeQty));
         updateBuyerCount(id, order.getUserId(), order.getId(), order.getCreateTime(), true);
@@ -196,7 +217,9 @@ public class RedisVoucherData {
                     body.voucherId());
             serviceLockTool.acquire(stockLock);
             try {
-                compensateUnderLock(message, reason, detail);
+                if (!discardCancelled(body)) {
+                    compensateUnderLock(message, reason, detail);
+                }
             } finally {
                 stockLock.unlock();
             }
@@ -216,7 +239,7 @@ public class RedisVoucherData {
         var removeUser = existing == null ? SeckillVoucherOrderOperate.YES : SeckillVoucherOrderOperate.NO;
         long restoreTraceId = IdWorker.getId();
         if (!rollbackRedisVoucherData(body, removeUser, restoreTraceId)) {
-            return;
+            throw new IllegalStateException("秒杀预扣补偿未完成，保留待处理流水：" + body.traceId());
         }
         try {
             reconcileLogs.saveReconcileLog(LogType.RESTORE, reason, detail, restoreTraceId, message);
@@ -235,7 +258,7 @@ public class RedisVoucherData {
         long voucherId = body.voucherId();
         List<RedisKeyBuild> keys = List.of(createRedisKey(SECKILL_STOCK_TAG_KEY, voucherId),
                 createRedisKey(SECKILL_USER_TAG_KEY, voucherId), createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, voucherId),
-                createRedisKey(SECKILL_PENDING_TAG_KEY, voucherId));
+                createRedisKey(SECKILL_PENDING_TAG_KEY, voucherId), createRedisKey(SECKILL_CLAIM_OWNER_TAG_KEY, voucherId));
         // 同一次回滚的所有重试共用恢复 traceId；最后一个参数始终指向原扣减流水。
         String[] args = {body.voucherId().toString(), body.userId().toString(), body.orderId().toString(),
                 removeUser.getCode().toString(), Long.toString(restoreTraceId), LogType.RESTORE.getCode().toString(),

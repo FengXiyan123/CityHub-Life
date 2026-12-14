@@ -2,7 +2,7 @@
 
 CityHub-Life 是一个正在重构的本地生活服务项目，围绕商铺查询、探店笔记、用户关注和优惠券订单组织业务。后端使用 Java 17、Spring Boot 3、MyBatis-Plus 和 ShardingSphere-JDBC；前端使用 Vue 3、Vite、Pinia 和 Element Plus。
 
-**当前状态：** 后端主代码可以编译，但还不能完成前后端业务联调。例如，前端已调用 `/user/login`，而后端尚无对应的控制器，[登录服务](cityhub-core-service/src/main/java/com/cityhub/service/impl/UserServiceImpl.java)也尚未实现。
+**当前状态：** 后端已接入验证码登录、抢购、候补、券务对账和开抢提醒。验证码需要短信发送适配器，提醒使用站内收件箱；密码登录尚未接入。
 
 ## 项目结构
 
@@ -44,11 +44,17 @@ mvn compile
 
 只有数据库确认不存在时才写入独立的空值标记，Redis 保存 2 分钟。以券 21 为例，`cityhub:seckill:voucher:{21}`、`cityhub:seckill:voucher_null:{21}` 和 `cityhub:seckill:stock:{21}` 分别存放详情、空值标记和独立库存。三个键使用相同的 `{21}`，能在 Redis Cluster 的同一槽位内一起失效。
 
-业务写入使用 `saveShop`、`update`、`addSeckillVoucher` 和 `updateSeckillVoucher`，由 Spring 事务在提交后清理缓存。直接执行 SQL 会绕过过滤器和缓存维护，批量导入后应重新预热过滤器并清理受影响的缓存。
+业务写入使用 `saveShop`、`update`、`addSeckillVoucher` 和 `updateSeckillVoucher`。新券提交后预热详情与独立库存键；改库存时按数据库剩余量减去待确认份额更新可售数，并清理旧详情。创建和调库存的广播仅清理本地快照，避免迟到消息删掉新库存。直接执行 SQL 会绕过过滤器和缓存维护。
 
 秒杀券变更通过 [失效发布器](cityhub-core-service/src/main/java/com/cityhub/cache/SeckillVoucherCacheInvalidationPublisher.java) 清理当前实例和 Redis，再交给 [Kafka 生产者](cityhub-core-service/src/main/java/com/cityhub/kafka/producer/SeckillVoucherInvalidationProducer.java) 通知各实例。默认主题为 `cityhub-seckill_voucher_cache_invalidation_topic`，死信主题追加 `.DLQ`。若集群不允许自动建主题，请提前创建这两个主题。
 
 每个实例独立消费广播；发送失败时按 `cache.invalidation` 配置退避重试，[死信消费者](cityhub-core-service/src/main/java/com/cityhub/kafka/consumer/SeckillVoucherInvalidationDlqConsumer.java)仅审计，不自动重放。发送任务保存在进程内，最多同时处理 1,024 条；超限记录 `AUDIT` 和 `seckill_invalidation_overload`。进程异常退出、过载或 Kafka 故障可能导致漏收通知，本地缓存以短过期时间兜底。
+
+## 验证码登录与会员等级
+
+通过 [LoginCodeSender](cityhub-core-service/src/main/java/com/cityhub/service/LoginCodeSender.java) 提供短信服务 Bean。没有配置时 `POST /user/code?phone=手机号` 会明确提示通道不可用。配置后，短信验证码有效期为 2 分钟，60 秒内不重复发送，校验成功后立即失效。验证码不会通过接口返回。
+
+`POST /user/login` 接收 `phone` 和 `code`。首次登录创建用户、用户资料和手机号映射，事务提交后才写入会话。将返回值 `data` 放入 `authorization` 请求头，调用 `GET /user/me` 可读取当前用户。登录和 `IUserInfoService.updateUserLevel` 维护正等级会员集合，等级 0 不入集合。
 
 ## 秒杀动态令牌与防刷
 
@@ -104,6 +110,26 @@ Micrometer 指标 `seckill_rate_limit` 记录入口尝试、放行和拦截。`s
 订单取消或商家调用 `IVoucherService.updateSeckillVoucherStock` 增加初始库存后，[分配任务](cityhub-core-service/src/main/java/com/cityhub/task/VoucherAllocationTask.java)在事务提交后按释放份数挑选最早符合条件的用户。库存调整仅提供服务层入口。自动发券复用抢购预扣与 Kafka 落单，跳过已购、预扣中和不满足会员规则的用户。订单提交后才移除候补位置、写入站内通知并异步更新店铺每日买家排行。取消时按原下单日回退统计，排行保留 90 天。
 
 发送或消费失败时，补偿不会删除原顺位。Redis 按券合并重试，默认延迟 5 秒、每秒扫描一次，由 `seckill.subscription` 配置。通知写入站内收件箱，未接入外部短信或推送服务。
+
+## 券务运维与一致性保障
+
+运营写操作通过 [IVoucherService](cityhub-core-service/src/main/java/com/cityhub/service/IVoucherService.java) 调用，不向普通用户开放管理接口。`updateSeckillVoucherStock` 接收新的初始库存，按差额更新实际剩余数，不能扣掉待确认的预扣。取消订单会将其重新置为待对账；已取消订单重放只清理残留预扣。
+
+**流水和库存核对。** [对账任务](cityhub-core-service/src/main/java/com/cityhub/service/impl/ReconciliationTaskServiceImpl.java)默认每轮结束后间隔 10 秒执行，按券扫描创建超过 120 秒的待处理订单，每券每轮最多 200 笔。可用 `seckill.reconciliation.interval-ms`、`order-age-seconds` 调整。按单券运行时调用 `reconciliationTaskExecute(voucherId)`。
+
+- 正常订单应有一条扣减流水，已取消订单应有一扣一还。缺少数据库依据标记异常，已有流水内容冲突标记不一致，核对通过后同步更新订单和日志状态。
+- Redis 缺失的流水用数据库记录补写，库存偏差通过失效后重建修复。反向清理只处理超过消费阈值加 2 秒保护期的扣减流水，先复核实际订单，再按预扣归属释放资格。
+- 订单、缓存失效广播和死信消费者使用 `manual_immediate`。业务处理或补偿完成后才确认位点，重复投递由订单号、预扣流水和消息 UUID 共同判断。
+
+**开抢提醒。** 新券在开抢前 120 秒调度，已错过提前量的活动不自动安排。`delayVoucherReminder` 可在开抢前重新指定延迟。 [提醒消费者](cityhub-core-service/src/main/java/com/cityhub/reminder/ConsumerDelayedVoucherReminder.java)复核当前活动和会员资格，合并店铺最近 30 天的活跃买家，默认最多通知 1,000 人。每位用户对同一券同一场次在 30 分钟内去重。开抢提醒与候补发券通知共用 `GET /voucher/subscribe/notifications`；开抢提醒没有订单号。参数见 `seckill.reminder`。
+
+**监控。** 默认在本机 `127.0.0.1:9081` 提供 `/actuator/prometheus`、`/actuator/health` 和 `/actuator/info`，端口可通过 `CITYHUB_MANAGEMENT_PORT` 修改。Prometheus 查询示例：
+
+```promql
+sum by (result) (increase(seckill_reconciliation_total[5m]))
+sum by (result) (increase(seckill_reminder_total[5m]))
+rate(seckill_invalidation_send_failures_total[5m])
+```
 
 ## 初始化本地数据库
 

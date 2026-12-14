@@ -9,6 +9,8 @@ public interface IReconciliationTaskService {
     
     void reconciliationTaskExecute();
 
+    void reconciliationTaskExecute(Long voucherId);
+
     /**
      * 删除指定券的 Redis 库存键，触发按需重载。
      */

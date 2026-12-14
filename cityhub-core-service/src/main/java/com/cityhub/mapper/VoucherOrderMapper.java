@@ -12,6 +12,11 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  * @author:FengXiyan
  **/
 public interface VoucherOrderMapper extends BaseMapper<VoucherOrder> {
+    @Select("SELECT COUNT(*) FROM tb_voucher_order WHERE id=#{id} AND user_id=#{userId} "
+            + "AND voucher_id=#{voucherId} AND status=#{status}")
+    int countWithStatus(@Param("id") Long id, @Param("userId") Long userId,
+                        @Param("voucherId") Long voucherId, @Param("status") Integer status);
+
     @Select("SELECT * FROM tb_voucher_order WHERE user_id=#{userId} AND voucher_id=#{voucherId} AND status=#{status}")
     VoucherOrder findNormal(@Param("userId") Long userId, @Param("voucherId") Long voucherId,
                             @Param("status") Integer status);

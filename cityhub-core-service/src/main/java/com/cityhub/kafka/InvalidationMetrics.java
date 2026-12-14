@@ -16,9 +16,9 @@ import org.springframework.stereotype.Component;
 public class InvalidationMetrics {
     private final MeterRegistry registry;
 
-    public void count(String name) {
+    public void count(String name, String... tags) {
         try {
-            registry.counter("seckill_invalidation_" + name).increment();
+            registry.counter("seckill_invalidation_" + name, tags).increment();
         } catch (RuntimeException ex) {
             log.warn("记录失效指标失败 name={}", name, ex);
         }

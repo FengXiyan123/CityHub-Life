@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 
 import static com.cityhub.constant.Constant.SECKILL_VOUCHER_TOPIC;
@@ -42,7 +43,13 @@ public class SeckillVoucherConsumer {
     @KafkaListener(topics = SPRING_INJECT_PREFIX_DISTINCTION_NAME + "-" + SECKILL_VOUCHER_TOPIC,
             groupId = SPRING_INJECT_PREFIX_DISTINCTION_NAME + "-create_voucher_order",
             properties = {"enable.auto.commit=false", "auto.offset.reset=earliest"})
-    public void onMessage(String raw) throws JsonProcessingException {
+    public void onMessage(String raw, Acknowledgment acknowledgment) throws JsonProcessingException {
+        // 事务提交、幂等跳过或补偿完成后才提交这一条的位点，异常交给容器重试。
+        consumeRaw(raw);
+        acknowledgment.acknowledge();
+    }
+
+    private void consumeRaw(String raw) throws JsonProcessingException {
         MessageExtend<SeckillVoucherMessage> message = JSON.readValue(raw, new TypeReference<>() {});
         SeckillVoucherMessage body = message == null ? null : message.getMessageBody();
         if (body == null || body.orderId() == null || body.voucherId() == null || body.userId() == null
@@ -59,7 +66,7 @@ public class SeckillVoucherConsumer {
                     body.voucherId());
             serviceLockTool.acquire(stockLock);
             try {
-                if (!beforeConsume(message)) {
+                if (redisVoucherData.discardCancelled(body) || !beforeConsume(message)) {
                     return;
                 }
                 boolean created;

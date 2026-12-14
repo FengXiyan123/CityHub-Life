@@ -22,9 +22,11 @@ local entry = cjson.decode(original)
 if entry.orderId ~= orderId or entry.userId ~= userId or entry.voucherId ~= voucherId then
     return 10009
 end
-if seckillVoucherOrderOperate == 1 then
+local owner = redis.call('hget', KEYS[5], userId)
+if seckillVoucherOrderOperate == 1 and (not owner or owner == orderId) then
     redis.call('srem', seckillUserKey, userId)
-else
+    redis.call('hdel', KEYS[5], userId)
+elseif seckillVoucherOrderOperate == 0 then
     -- 库里已有有效订单，Redis 标记即便被淘汰也要补回。
     redis.call('sadd', seckillUserKey, userId)
     local ttl = redis.call('pttl', traceLogKey)

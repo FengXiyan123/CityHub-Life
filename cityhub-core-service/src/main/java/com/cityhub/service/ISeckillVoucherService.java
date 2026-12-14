@@ -14,6 +14,8 @@ public interface ISeckillVoucherService extends IService<SeckillVoucher> {
     SeckillVoucherFullModel queryByVoucherId(Long voucherId);
     
     void loadVoucherStock(Long voucherId);
+
+    int availableStock(Long voucherId);
     
     boolean rollbackStock(Long voucherId);
 }

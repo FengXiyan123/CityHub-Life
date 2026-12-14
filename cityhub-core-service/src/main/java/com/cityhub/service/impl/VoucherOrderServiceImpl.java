@@ -18,6 +18,7 @@ import com.cityhub.enums.BaseCode;
 import com.cityhub.enums.BusinessType;
 import com.cityhub.enums.LogType;
 import com.cityhub.enums.OrderStatus;
+import com.cityhub.enums.ReconciliationStatus;
 import com.cityhub.enums.VoucherStatus;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.kafka.SeckillVoucherMessage;
@@ -118,7 +119,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_USER_TAG_KEY, voucherId),
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_TRACE_LOG_TAG_KEY, voucherId),
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, voucherId),
-                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId));
+                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId),
+                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_CLAIM_OWNER_TAG_KEY, voucherId));
         // 库存调整持写锁，预扣只在脚本执行期间持读锁，不能跨 Kafka 网络调用。
         RLock stockLock = serviceLockTool.getLock(LockType.Read, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
         serviceLockTool.acquire(stockLock);
@@ -196,6 +198,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
         LocalDateTime now = LocalDateTime.now();
         VoucherOrder order = new VoucherOrder().setId(body.orderId()).setUserId(body.userId())
+                .setReconciliationStatus(ReconciliationStatus.PENDING.getCode())
                 .setVoucherId(body.voucherId()).setStatus(OrderStatus.NORMAL.getCode()).setCreateTime(now);
         VoucherOrderRouter route = new VoucherOrderRouter().setId(IdWorker.getId()).setOrderId(order.getId())
                 .setUserId(order.getUserId()).setVoucherId(order.getVoucherId()).setCreateTime(now).setUpdateTime(now);
@@ -272,6 +275,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 .eq(VoucherOrder::getUserId, userId).eq(VoucherOrder::getVoucherId, voucherId)
                 .eq(VoucherOrder::getId, order.getId()).eq(VoucherOrder::getStatus, OrderStatus.NORMAL.getCode())
                 .set(VoucherOrder::getStatus, OrderStatus.CANCEL.getCode())
+                .set(VoucherOrder::getReconciliationStatus, ReconciliationStatus.PENDING.getCode())
                 .set(VoucherOrder::getUpdateTime, LocalDateTime.now()));
         VoucherReconcileLogDto logEntry = new VoucherReconcileLogDto()
                 .setOrderId(order.getId()).setUserId(userId).setVoucherId(voucherId)
