@@ -10,13 +10,18 @@ import com.cityhub.enums.SeckillVoucherOrderOperate;
 import com.cityhub.kafka.SeckillVoucherMessage;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
+import com.cityhub.mapper.SeckillVoucherMapper;
+import com.cityhub.mapper.VoucherMapper;
 import com.cityhub.mapper.VoucherOrderMapper;
 import com.cityhub.model.RedisTraceLogModel;
 import com.cityhub.mq.MessageExtend;
 import com.cityhub.operate.SeckillVoucherRollBackOperate;
+import com.cityhub.operate.ShopBuyerCountOperate;
+import com.cityhub.operate.VoucherSubscribeOperate;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.redis.RedisKeyManage;
+import com.cityhub.service.IAutoIssueNotifyService;
 import com.cityhub.service.IRollbackAlertService;
 import com.cityhub.service.IRollbackFailureLogService;
 import com.cityhub.service.IVoucherReconcileLogService;
@@ -27,8 +32,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -51,6 +58,11 @@ import static com.cityhub.redis.RedisKeyManage.*;
 @RequiredArgsConstructor
 public class RedisVoucherData {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final DefaultRedisScript<Long> CANCEL = new DefaultRedisScript<>();
+    static {
+        CANCEL.setLocation(new ClassPathResource("lua/cancelVoucherOrder.lua"));
+        CANCEL.setResultType(Long.class);
+    }
     // 提交后未确认的预扣可能已被库存重建重复计入。清标记与删库存必须同时完成。
     private static final DefaultRedisScript<Long> RECOVER_COMMIT = new DefaultRedisScript<>("""
             if redis.call('zrem', KEYS[1], ARGV[1]) == 1 then
@@ -67,6 +79,12 @@ public class RedisVoucherData {
     private final IRollbackFailureLogService failureLogs;
     private final IRollbackAlertService alerts;
     private final MeterRegistry metrics;
+    private final VoucherSubscribeOperate subscriptions;
+    private final IAutoIssueNotifyService notifications;
+    private final ShopBuyerCountOperate buyerCount;
+    private final SeckillVoucherMapper saleMapper;
+    private final VoucherMapper voucherMapper;
+    private final ThreadPoolTaskExecutor voucherExecutor;
 
     @Value("${seckill.rollback.max-attempts:3}")
     private int maxAttempts;
@@ -104,7 +122,8 @@ public class RedisVoucherData {
             return false;
         }
         var original = trace(body.voucherId(), traceId);
-        return message.getUuid().equals(original.getUuid()) && body.orderId().toString().equals(original.getOrderId())
+        return body.autoIssue() == original.isAutoIssue()
+                && message.getUuid().equals(original.getUuid()) && body.orderId().toString().equals(original.getOrderId())
                 && body.userId().toString().equals(original.getUserId())
                 && body.voucherId().toString().equals(original.getVoucherId())
                 && body.beforeQty() == original.getBeforeQty() && body.changeQty() == original.getChangeQty()
@@ -112,12 +131,55 @@ public class RedisVoucherData {
     }
 
     public void confirm(SeckillVoucherMessage body, boolean newlyCreated) {
+        // 提交后、移除 pending 前完成队列确认。中途退出时，重放或巡检可安全补做。
+        var sale = saleMapper.findByVoucherId(body.voucherId());
+        if (sale != null) {
+            subscriptions.purchased(body.voucherId(), body.userId(), sale.getEndTime());
+        }
+        if (body.autoIssue()) {
+            notifications.sendAutoIssueNotify(body.voucherId(), body.userId(), body.orderId());
+        }
+        updateBuyerCount(body.voucherId(), body.userId(), body.orderId(), null, false);
         if (!newlyCreated) {
             redisCache.execute(RECOVER_COMMIT, List.of(createRedisKey(SECKILL_PENDING_TAG_KEY, body.voucherId()),
                     createRedisKey(SECKILL_STOCK_TAG_KEY, body.voucherId())), body.traceId().toString());
             return;
         }
         redis.opsForZSet().remove(key(SECKILL_PENDING_TAG_KEY, body.voucherId()), body.traceId().toString());
+    }
+
+    public void cancelCommitted(VoucherOrder order, long traceId, int beforeQty) {
+        long id = order.getVoucherId();
+        redisCache.del(createRedisKey(DB_SECKILL_ORDER_KEY, order.getId()));
+        redisCache.execute(CANCEL, List.of(createRedisKey(SECKILL_STOCK_TAG_KEY, id),
+                        createRedisKey(SECKILL_USER_TAG_KEY, id), createRedisKey(SECKILL_SUBSCRIBE_USER_TAG_KEY, id),
+                        createRedisKey(SECKILL_SUBSCRIBE_ZSET_TAG_KEY, id), createRedisKey(SECKILL_SUBSCRIBE_STATUS_TAG_KEY, id),
+                        createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, id)),
+                order.getUserId().toString(), Long.toString(traceId), order.getId().toString(), Long.toString(id),
+                Integer.toString(beforeQty));
+        updateBuyerCount(id, order.getUserId(), order.getId(), order.getCreateTime(), true);
+    }
+
+    private void updateBuyerCount(long voucherId, Long userId, Long orderId, LocalDateTime created, boolean cancel) {
+        voucherExecutor.execute(() -> {
+            try {
+                var voucher = voucherMapper.selectById(voucherId);
+                if (voucher == null) {
+                    return;
+                }
+                LocalDateTime orderTime = created;
+                if (!cancel) {
+                    var order = orderMapper.findNormal(userId, voucherId, OrderStatus.NORMAL.getCode());
+                    if (order == null || !orderId.equals(order.getId())) {
+                        return;
+                    }
+                    orderTime = order.getCreateTime();
+                }
+                buyerCount.update(voucher.getShopId(), userId, orderId, orderTime, cancel);
+            } catch (RuntimeException ex) {
+                log.warn("店铺每日买家排行更新失败 orderId={}", orderId, ex);
+            }
+        });
     }
 
     /** 发送失败或巡检时尚未持锁，必须和消费线程按相同顺序获取锁。 */
@@ -164,6 +226,8 @@ public class RedisVoucherData {
             log.error("恢复流水落库失败 orderId={} deductTraceId={} restoreTraceId={}",
                     body.orderId(), body.traceId(), restoreTraceId, ex);
         }
+        // 已释放的库存交回候补队列，不能在 Kafka 的失败回调里同步递归发送。
+        subscriptions.retryLater(body.voucherId());
     }
 
     private boolean rollbackRedisVoucherData(SeckillVoucherMessage body, SeckillVoucherOrderOperate removeUser,

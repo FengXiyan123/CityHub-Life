@@ -26,7 +26,7 @@ public class GetSubscribeStatusVo implements Serializable {
     private Long voucherId;
     
     /**
-     * 是否订阅 1：已订阅  0：没有订阅
+     * 0：未订阅或已取消；1：正在候补；2：已领取
      * */
     private Integer subscribeStatus;
 }

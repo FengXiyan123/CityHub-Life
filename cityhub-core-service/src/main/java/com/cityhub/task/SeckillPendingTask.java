@@ -57,7 +57,7 @@ public class SeckillPendingTask {
                         var trace = redisVoucherData.trace(voucherId, traceId);
                         var body = new SeckillVoucherMessage(Long.valueOf(trace.getUserId()), voucherId,
                                 Long.valueOf(trace.getOrderId()), Long.valueOf(traceId), trace.getBeforeQty(),
-                                trace.getChangeQty(), trace.getAfterQty(), false);
+                                trace.getChangeQty(), trace.getAfterQty(), trace.isAutoIssue());
                         var message = new MessageExtend<>(trace.getUuid(), trace.getOrderId(), trace.getTs(), body);
                         redisVoucherData.compensate(message, BusinessType.TIMEOUT, "pending reservation expired");
                     } catch (RuntimeException ex) {

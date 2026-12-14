@@ -13,6 +13,8 @@ local traceId = ARGV[7]
 local logType = ARGV[8]
 local ttlSeconds = tonumber(ARGV[9])
 local uuid = ARGV[10]
+-- 自动发券传入选中候选人时的队列分值。退订或重新排队后，旧候选不能继续预扣。
+local queueScore = ARGV[11]
 local timeArr = redis.call('TIME')
 local nowMillis = tonumber(timeArr[1]) * 1000 + math.floor(tonumber(timeArr[2]) / 1000)
 
@@ -38,6 +40,9 @@ end
 if (redis.call('sismember', seckillUserKey, userId) == 1) then
     return string.format('{"%s": %d}', 'code', 10006)
 end
+if queueScore and queueScore ~= '' and redis.call('zscore', KEYS[5], userId) ~= queueScore then
+    return cjson.encode({code = 10016})
+end
 -- 在扣减前检查流水键类型。Redis Lua 执行时出错不会自动撤销已经执行的写命令。
 if redis.call('hexists', traceLogKey, traceId) == 1 or redis.call('zscore', pendingKey, traceId) then
     return cjson.encode({code = 10006})
@@ -52,6 +57,8 @@ local logEntry = cjson.encode({
   logType = logType,
   ts = nowMillis,
   uuid = uuid,
+  autoIssue = queueScore ~= nil and queueScore ~= '',
+  queueScore = queueScore,
   orderId = orderId,
   traceId = traceId,
   userId = userId,

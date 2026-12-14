@@ -15,24 +15,42 @@ import com.cityhub.dto.VoucherSubscribeBatchDto;
 import com.cityhub.dto.VoucherSubscribeDto;
 import com.cityhub.entity.SeckillVoucher;
 import com.cityhub.entity.Voucher;
+import com.cityhub.enums.BaseCode;
+import com.cityhub.enums.OrderStatus;
+import com.cityhub.enums.SubscribeStatus;
+import com.cityhub.enums.VoucherStatus;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.SeckillVoucherMapper;
 import com.cityhub.mapper.VoucherMapper;
+import com.cityhub.mapper.VoucherOrderMapper;
+import com.cityhub.operate.VoucherSubscribeOperate;
+import com.cityhub.redis.RedisCache;
+import com.cityhub.redis.RedisKeyManage;
+import com.cityhub.service.ISeckillVoucherService;
 import com.cityhub.service.IVoucherService;
+import com.cityhub.task.VoucherAllocationTask.StockReleased;
+import com.cityhub.utils.UserHolder;
 import com.cityhub.vo.GetSubscribeStatusVo;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RLock;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static com.cityhub.constant.Constant.BLOOM_FILTER_HANDLER_VOUCHER;
 import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_LOCK;
+import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_STOCK_LOCK;
+import static com.cityhub.constant.RepeatExecuteLimitConstants.SECKILL_VOUCHER_ORDER;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 
 /**
  * @program:CityHub-Life重构版
@@ -46,6 +64,12 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     private final ServiceLockTool serviceLockTool;
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final SeckillVoucherCacheInvalidationPublisher invalidationPublisher;
+    private final ISeckillVoucherService seckillVoucherService;
+    private final VoucherOrderMapper orderMapper;
+    private final VoucherSubscribeOperate subscriptions;
+    private final ApplicationEventPublisher events;
+    private final RedisCache redisCache;
+    private final StringRedisTemplate redis;
 
     @Value("${seckill.reminder.ahead.seconds:120}")
     private long reminderAheadSeconds;
@@ -57,7 +81,17 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     
     @Override
     public Result<List<Voucher>> queryVoucherOfShop(Long shopId) {
-        return null;
+        List<Voucher> vouchers = baseMapper.queryVoucherOfShop(shopId);
+        for (Voucher voucher : vouchers) {
+            if (voucher.getStock() != null) {
+                Integer stock = redisCache.get(createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY,
+                        voucher.getId()), Integer.class);
+                if (stock != null) {
+                    voucher.setStock(stock);
+                }
+            }
+        }
+        return Result.ok(vouchers);
     }
 
     @Override
@@ -140,28 +174,98 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void updateSeckillVoucherStock(UpdateSeckillVoucherStockDto updateSeckillVoucherDto) {
-        
+    public void updateSeckillVoucherStock(UpdateSeckillVoucherStockDto dto) {
+        Long id = dto.getVoucherId();
+        if (id == null || id <= 0 || dto.getInitStock() == null || dto.getInitStock() < 1) {
+            throw new CityHubFrameException("优惠券 ID 或初始库存无效");
+        }
+        RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id);
+        serviceLockTool.lockForTransaction(lock);
+        SeckillVoucher sale = seckillMapper.findByVoucherId(id);
+        if (sale == null) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
+        }
+        int delta = dto.getInitStock() - sale.getInitStock();
+        if (delta == 0) {
+            return;
+        }
+        // 不能把尚在 Kafka 中排队的预扣份额减掉，重建库存时也会扣除同一批预扣。
+        long remaining = (long) sale.getStock() + delta;
+        String pending = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, id));
+        if (remaining < redis.opsForZSet().zCard(pending) || remaining > Integer.MAX_VALUE) {
+            throw new CityHubFrameException(BaseCode.AFTER_SECKILL_VOUCHER_REMAIN_STOCK_NOT_NEGATIVE_NUMBER);
+        }
+        if (seckillMapper.update(null, Wrappers.<SeckillVoucher>lambdaUpdate()
+                .eq(SeckillVoucher::getVoucherId, id)
+                .set(SeckillVoucher::getInitStock, dto.getInitStock())
+                .set(SeckillVoucher::getStock, (int) remaining)
+                .set(SeckillVoucher::getUpdateTime, LocalDateTime.now())) != 1) {
+            throw new CityHubFrameException("调整秒杀券库存失败");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                invalidationPublisher.publishInvalidate(id, "stock");
+            }
+        });
+        if (delta > 0) {
+            events.publishEvent(new StockReleased(id, null, delta));
+        }
     }
     
     @Override
-    public void subscribe(final VoucherSubscribeDto voucherSubscribeDto) {
-        
+    public void subscribe(VoucherSubscribeDto dto) {
+        Long voucherId = dto.getVoucherId();
+        Long userId = UserHolder.getUser().getId();
+        var sale = seckillVoucherService.queryByVoucherId(voucherId);
+        if (!VoucherStatus.AVAILABLE.getCode().equals(sale.getStatus())) {
+            throw new CityHubFrameException(BaseCode.VOUCHER_UNAVAILABLE);
+        }
+        if (sale.getEndTime() == null || !sale.getEndTime().isAfter(LocalDateTime.now())) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_IS_OVER);
+        }
+        // 预扣已写入 Redis 已购集合，但订单仍可能失败。只有有效订单才表示已领取。
+        RLock lock = serviceLockTool.getLock(LockType.Reentrant, SECKILL_VOUCHER_ORDER + ":" + voucherId, userId);
+        serviceLockTool.acquire(lock);
+        try {
+            if (orderMapper.findNormal(userId, voucherId, OrderStatus.NORMAL.getCode()) != null) {
+                subscriptions.purchased(voucherId, userId, sale.getEndTime());
+                return;
+            }
+            seckillVoucherService.loadVoucherStock(voucherId);
+            int result = subscriptions.subscribe(voucherId, userId, sale.getEndTime());
+            if (result != SubscribeStatus.SUBSCRIBED.getCode() && result != SubscribeStatus.SUCCESS.getCode()) {
+                throw new CityHubFrameException(BaseCode.getRc(result));
+            }
+        } finally {
+            lock.unlock();
+        }
     }
     
     @Override
-    public void unsubscribe(final VoucherSubscribeDto voucherSubscribeDto) {
-        
+    public void unsubscribe(VoucherSubscribeDto dto) {
+        Long voucherId = dto.getVoucherId();
+        Long userId = UserHolder.getUser().getId();
+        // 与落单使用同一把锁：退订先完成时，消费者会拒绝尚未落库的自动发券。
+        RLock lock = serviceLockTool.getLock(LockType.Reentrant, SECKILL_VOUCHER_ORDER + ":" + voucherId, userId);
+        serviceLockTool.acquire(lock);
+        try {
+            subscriptions.unsubscribe(voucherId, userId);
+        } finally {
+            lock.unlock();
+        }
     }
     
     @Override
-    public Integer getSubscribeStatus(final VoucherSubscribeDto voucherSubscribeDto) {
-        return null;
+    public Integer getSubscribeStatus(VoucherSubscribeDto dto) {
+        return subscriptions.status(dto.getVoucherId(), UserHolder.getUser().getId());
     }
     
     @Override
-    public List<GetSubscribeStatusVo> getSubscribeStatusBatch(final VoucherSubscribeBatchDto voucherSubscribeBatchDto) {
-        return null;
+    public List<GetSubscribeStatusVo> getSubscribeStatusBatch(VoucherSubscribeBatchDto dto) {
+        Long userId = UserHolder.getUser().getId();
+        return dto.getVoucherIdList().stream().distinct()
+                .map(id -> new GetSubscribeStatusVo(id, subscriptions.status(id, userId))).toList();
     }
     
     

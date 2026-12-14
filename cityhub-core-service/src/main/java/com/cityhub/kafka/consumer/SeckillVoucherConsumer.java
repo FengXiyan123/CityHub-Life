@@ -70,11 +70,7 @@ public class SeckillVoucherConsumer {
                     afterConsumeFailure(message, ex);
                     return;
                 }
-                // 提交后的 Redis 异常不能当成下单失败。重放会识别已提交订单。
-                redisVoucherData.confirm(body, created);
-                if (created) {
-                    afterConsumeSuccess(message);
-                }
+                afterConsumeSuccess(message, created);
             } finally {
                 stockLock.unlock();
             }
@@ -102,7 +98,11 @@ public class SeckillVoucherConsumer {
                 "consume failed: " + error.getClass().getSimpleName());
     }
 
-    private void afterConsumeSuccess(MessageExtend<SeckillVoucherMessage> message) {
-        log.info("秒杀订单已提交 uuid={} orderId={}", message.getUuid(), message.getKey());
+    private void afterConsumeSuccess(MessageExtend<SeckillVoucherMessage> message, boolean created) {
+        // 提交后统一确认：移除候补位置、去重通知并异步计数。重放和超时巡检复用同一路径。
+        redisVoucherData.confirm(message.getMessageBody(), created);
+        if (created) {
+            log.info("秒杀订单已提交 uuid={} orderId={}", message.getUuid(), message.getKey());
+        }
     }
 }

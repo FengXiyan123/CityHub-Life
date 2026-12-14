@@ -48,6 +48,10 @@ public class ServiceLockTool {
         }
     }
 
+    public void lockForTransaction(RLock lock) {
+        lockForTransaction(lock, () -> {});
+    }
+
     /** 业务方法返回时事务尚未提交。持锁直到提交后的失效动作结束，回滚时只解锁。 */
     public void lockForTransaction(RLock lock, Runnable afterCommit) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {

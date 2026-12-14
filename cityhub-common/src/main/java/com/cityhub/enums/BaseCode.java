@@ -40,6 +40,8 @@ public enum BaseCode {
     VOUCHER_ORDER_EXIST(10013,"优惠券订单已存在"),
     
     VOUCHER_ORDER_CANCEL(10014,"优惠券订单已取消"),
+    VOUCHER_STOCK_AVAILABLE(10015, "优惠券仍有库存，请直接领取"),
+    VOUCHER_SUBSCRIPTION_CHANGED(10016, "到券提醒已取消或排队位置已变更"),
     
     USER_NOT_EXIST(20000, "用户不存在"),
     

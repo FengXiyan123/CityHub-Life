@@ -11,6 +11,8 @@ import lombok.Data;
 public class RedisTraceLogModel {
 
     private String uuid;
+    private boolean autoIssue;
+    private String queueScore;
 
     private String logType;
     
