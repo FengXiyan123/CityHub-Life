@@ -2,7 +2,7 @@ package com.cityhub.redis;
 
 /**
  * @program:CityHub-Life重构版
- * @description: 详情、空值和库存的 Redis 键模板，不含环境前缀
+ * @description: 业务 Redis 键模板，不含环境前缀
  * @author:FengXiyan
  */
 public enum RedisKeyManage {
@@ -17,6 +17,15 @@ public enum RedisKeyManage {
     SECKILL_TRACE_LOG_TAG_KEY("seckill:trace:log:{%s}"),
     SECKILL_PENDING_TAG_KEY("seckill:pending:{%s}"),
     SECKILL_ROLLBACK_ALERT_DEDUP_KEY("seckill:rollback:alert:%s"),
+    SECKILL_ACCESS_TOKEN_TAG_KEY("seckill:access:{%s}"),
+    SECKILL_LIMIT_IP_TB_TAG_KEY("seckill:limit:tb:ip:{%s}"),
+    SECKILL_LIMIT_USER_TB_TAG_KEY("seckill:limit:tb:user:{%s}"),
+    SECKILL_LIMIT_IP_SW_TAG_KEY("seckill:limit:sw:ip:{%s}"),
+    SECKILL_LIMIT_USER_SW_TAG_KEY("seckill:limit:sw:user:{%s}"),
+    SECKILL_BLOCK_IP_TAG_KEY("seckill:block:ip:{%s}"),
+    SECKILL_BLOCK_USER_TAG_KEY("seckill:block:user:{%s}"),
+    SECKILL_VIOLATION_IP_TAG_KEY("seckill:violation:ip:{%s}"),
+    SECKILL_VIOLATION_USER_TAG_KEY("seckill:violation:user:{%s}"),
     DB_SECKILL_ORDER_KEY("seckill:order:%s");
 
     private final String template;

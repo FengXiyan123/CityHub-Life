@@ -8,12 +8,21 @@ package com.cityhub.redis;
 public final class RedisKeyBuild {
     private final String relKey;
 
-    private RedisKeyBuild(RedisKeyManage type, long id) {
-        this.relKey = type.format(id);
+    private RedisKeyBuild(String relKey) {
+        this.relKey = relKey;
     }
 
     public static RedisKeyBuild createRedisKey(RedisKeyManage type, long id) {
-        return new RedisKeyBuild(type, id);
+        return new RedisKeyBuild(type.format(id));
+    }
+
+    /** 附加场景和身份维度，不改变券 ID 所在的 Hash Tag。 */
+    public static RedisKeyBuild createRedisKey(RedisKeyManage type, long id, Object... dimensions) {
+        StringBuilder key = new StringBuilder(type.format(id));
+        for (Object dimension : dimensions) {
+            key.append(':').append(java.util.Objects.requireNonNull(dimension));
+        }
+        return new RedisKeyBuild(key.toString());
     }
 
     public String getRelKey() {
