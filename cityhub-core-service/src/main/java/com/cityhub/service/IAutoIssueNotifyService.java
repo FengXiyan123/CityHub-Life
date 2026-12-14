@@ -1,5 +1,6 @@
 package com.cityhub.service;
 
+import java.util.List;
 
 /**
  * @program:CityHub-Life重构版
@@ -7,6 +8,9 @@ package com.cityhub.service;
  * @author:FengXiyan
  **/
 public interface IAutoIssueNotifyService {
+    record Notice(String voucherId, String orderId, String content) {}
     
     void sendAutoIssueNotify(Long voucherId, Long userId, Long orderId);
+
+    List<Notice> listNotices(Long userId);
 }

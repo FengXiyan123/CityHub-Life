@@ -4,18 +4,15 @@ import lombok.Getter;
 
 /**
  * @program:CityHub-Life重构版
- * @description: 是否删除秒杀优惠券订单记录
+ * @description: 到券提醒状态，订单提交后才能标记成功
  * @author:FengXiyan
  **/
 public enum SubscribeStatus {
-    /**
-     * 是否删除秒杀优惠券订单记录
-     * */
     UNSUBSCRIBED(0, "已取消订阅或未订阅"),
     
     SUBSCRIBED(1, "已订阅到券提醒（在队列中）"),
     
-    SUCCESS(2,"自动发券已成功（已创建订单）")
+    SUCCESS(2,"已领取（已创建订单）")
     ;
     
     @Getter

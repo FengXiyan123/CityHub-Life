@@ -71,7 +71,7 @@ Micrometer 指标 `seckill_rate_limit` 记录入口尝试、放行和拦截。`s
 
 ## 异步优惠券抢购
 
-抢购接口返回的是**受理号**，只有查询到已提交的正常订单才表示购买成功。取消和候补发券属于后续模块。
+抢购接口返回的是**受理号**，只有查询到已提交的正常订单才表示购买成功。
 
 | POST 路径 | 参数 | 返回值 |
 | --- | --- | --- |
@@ -85,6 +85,25 @@ Micrometer 指标 `seckill_rate_limit` 记录入口尝试、放行和拦截。`s
 4. [待处理巡检](cityhub-core-service/src/main/java/com/cityhub/task/SeckillPendingTask.java)默认每 30 秒扫描一次，每张券每轮最多处理 100 条超时流水。回滚失败按 `seckill.rollback` 配置退避重试，耗尽后写 `tb_rollback_failure_log` 并上报指标。短信、邮件目前仅保留日志扩展点。
 
 库存、订单和路由可能落在不同库。当前工程使用 Spring 事务，未配置跨库 XA；跨库提交中断、Redis 数据丢失等场景仍需结合对账流水核验。
+
+## 到券提醒与候补发券
+
+商铺页通过 `GET /voucher/list/{shopId}` 获取上架券。下列接口均要求登录，用户身份从当前会话获取。**到券提醒意味着同意自动领券**，订阅成功只代表排队，不预留库存。
+
+| 接口 | 请求体 | 用途 |
+| --- | --- | --- |
+| `POST /voucher/subscribe` | `{"voucherId":"21"}` | 售罄后加入候补，重复订阅保留顺位 |
+| `POST /voucher/unsubscribe` | `{"voucherId":"21"}` | 退出队列，不取消已经生成的订单 |
+| `POST /voucher/get/subscribe/status` | `{"voucherId":"21"}` | `0` 未订阅或已取消，`1` 排队中，`2` 已领取 |
+| `POST /voucher/get/subscribe/status/batch` | `{"voucherIdList":["21","22"]}` | 最多 100 项，按首次出现顺序返回 `voucherId`、`subscribeStatus` |
+| `POST /voucher-order/cancel` | `{"voucherId":"21"}` | 取消本人有效订单，恢复一份库存并排除本次取消人 |
+| `GET /voucher/subscribe/notifications` | 无 | 查询本人的自动领券成功通知，最新在前，最多 100 条，连续 30 天无新通知后过期 |
+
+[订阅脚本](cityhub-core-service/src/main/resources/lua/voucherSubscription.lua)在 Redis 中同步维护成员集合、按先后排序的候补队列和状态，过期时间与活动结束时间对齐。退订后再加入会排到队尾，旧申请不能使用新顺位。
+
+订单取消或商家调用 `IVoucherService.updateSeckillVoucherStock` 增加初始库存后，[分配任务](cityhub-core-service/src/main/java/com/cityhub/task/VoucherAllocationTask.java)在事务提交后按释放份数挑选最早符合条件的用户。库存调整仅提供服务层入口。自动发券复用抢购预扣与 Kafka 落单，跳过已购、预扣中和不满足会员规则的用户。订单提交后才移除候补位置、写入站内通知并异步更新店铺每日买家排行。取消时按原下单日回退统计，排行保留 90 天。
+
+发送或消费失败时，补偿不会删除原顺位。Redis 按券合并重试，默认延迟 5 秒、每秒扫描一次，由 `seckill.subscription` 配置。通知写入站内收件箱，未接入外部短信或推送服务。
 
 ## 初始化本地数据库
 

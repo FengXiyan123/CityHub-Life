@@ -1,13 +1,16 @@
 package com.cityhub.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.cityhub.cache.RedisVoucherData;
 import com.cityhub.dto.CancelVoucherOrderDto;
 import com.cityhub.dto.GetVoucherOrderByVoucherIdDto;
 import com.cityhub.dto.GetVoucherOrderDto;
 import com.cityhub.dto.GetVoucherOrderRouterDto;
 import com.cityhub.dto.Result;
 import com.cityhub.dto.UserDTO;
+import com.cityhub.dto.VoucherReconcileLogDto;
 import com.cityhub.entity.UserInfo;
 import com.cityhub.entity.VoucherOrder;
 import com.cityhub.entity.VoucherOrderRouter;
@@ -15,9 +18,12 @@ import com.cityhub.enums.BaseCode;
 import com.cityhub.enums.BusinessType;
 import com.cityhub.enums.LogType;
 import com.cityhub.enums.OrderStatus;
+import com.cityhub.enums.VoucherStatus;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.kafka.SeckillVoucherMessage;
 import com.cityhub.kafka.producer.SeckillVoucherProducer;
+import com.cityhub.lock.LockType;
+import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.SeckillVoucherMapper;
 import com.cityhub.mapper.VoucherOrderMapper;
 import com.cityhub.model.SeckillVoucherDomain;
@@ -32,9 +38,14 @@ import com.cityhub.service.IUserInfoService;
 import com.cityhub.service.IVoucherOrderRouterService;
 import com.cityhub.service.IVoucherOrderService;
 import com.cityhub.service.IVoucherReconcileLogService;
+import com.cityhub.task.VoucherAllocationTask.StockReleased;
 import com.cityhub.utils.UserHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -45,8 +56,13 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+
+import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_STOCK_LOCK;
+import static com.cityhub.constant.RepeatExecuteLimitConstants.SECKILL_VOUCHER_ORDER;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 
 /**
  * @program:CityHub-Life重构版
@@ -65,6 +81,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private final SeckillVoucherOperate seckillVoucherOperate;
     private final SeckillVoucherProducer seckillVoucherProducer;
     private final RedisCache redisCache;
+    private final StringRedisTemplate redis;
+    private final ServiceLockTool serviceLockTool;
+    private final RedisVoucherData redisVoucherData;
+    private final ApplicationEventPublisher events;
 
     @Override
     public Result<Long> seckillVoucher(Long voucherId) {
@@ -76,7 +96,12 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         SeckillVoucherFullModel sale = seckillVoucherService.queryByVoucherId(voucherId);
         verifyUserLevel(sale, userId);
         seckillVoucherService.loadVoucherStock(voucherId);
+        return Result.ok(reserveAndSend(sale, userId, null));
+    }
 
+    /** 手动抢购与候补共用同一条预扣和投递链路，只有候补携带原始排队分值。 */
+    private long reserveAndSend(SeckillVoucherFullModel sale, Long userId, Long queueScore) {
+        Long voucherId = sale.getVoucherId();
         // 订单号用于客户端轮询，traceId 关联两端流水，UUID 标识同一次消息投递。
         long orderId = IdWorker.getId();
         long traceId = IdWorker.getId();
@@ -92,10 +117,20 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, voucherId),
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_USER_TAG_KEY, voucherId),
                 RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_TRACE_LOG_TAG_KEY, voucherId),
-                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, voucherId));
-        SeckillVoucherDomain result = seckillVoucherOperate.execute(keys, voucherId.toString(), userId.toString(),
-                Long.toString(begin), Long.toString(end), sale.getStatus().toString(), Long.toString(orderId),
-                Long.toString(traceId), LogType.DEDUCT.getCode().toString(), Long.toString(traceTtl), uuid);
+                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, voucherId),
+                RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId));
+        // 库存调整持写锁，预扣只在脚本执行期间持读锁，不能跨 Kafka 网络调用。
+        RLock stockLock = serviceLockTool.getLock(LockType.Read, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
+        serviceLockTool.acquire(stockLock);
+        SeckillVoucherDomain result;
+        try {
+            result = seckillVoucherOperate.execute(keys, voucherId.toString(), userId.toString(),
+                    Long.toString(begin), Long.toString(end), sale.getStatus().toString(), Long.toString(orderId),
+                    Long.toString(traceId), LogType.DEDUCT.getCode().toString(), Long.toString(traceTtl), uuid,
+                    queueScore == null ? "" : queueScore.toString());
+        } finally {
+            stockLock.unlock();
+        }
         if (result.code() != BaseCode.SUCCESS.getCode()) {
             BaseCode code = BaseCode.getRc(result.code());
             throw code == null ? new CityHubFrameException("秒杀预扣失败") : new CityHubFrameException(code);
@@ -103,9 +138,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
         // 预扣成功只表示已受理。数据库事务由 Kafka 消费线程独立开启。
         var body = new SeckillVoucherMessage(userId, voucherId, orderId, traceId,
-                result.beforeQty(), result.deductQty(), result.afterQty(), false);
+                result.beforeQty(), result.deductQty(), result.afterQty(), queueScore != null);
         seckillVoucherProducer.sendPayload(new MessageExtend<>(uuid, Long.toString(orderId), producedAt, body));
-        return Result.ok(orderId);
+        return orderId;
     }
 
     private Long currentUserId() {
@@ -144,6 +179,16 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 return false;
             }
             throw new CityHubFrameException(BaseCode.VOUCHER_ORDER_EXIST);
+        }
+        if (body.autoIssue()) {
+            // 消费和退订在同一把用户券锁内执行。已退订的旧消息交给现有补偿链路。
+            String queue = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY,
+                    body.voucherId()));
+            Double score = redis.opsForZSet().score(queue, body.userId().toString());
+            var trace = redisVoucherData.trace(body.voucherId(), body.traceId().toString());
+            if (score == null || !Long.toString(score.longValue()).equals(trace.getQueueScore())) {
+                throw new CityHubFrameException(BaseCode.VOUCHER_SUBSCRIPTION_CHANGED);
+            }
         }
         if (seckillVoucherMapper.deductStock(body.voucherId()) != 1) {
             throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_STOCK_INSUFFICIENT);
@@ -205,12 +250,119 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
     
     @Override
-    public Boolean cancel(CancelVoucherOrderDto cancelVoucherOrderDto) {
-        return false;
+    @Transactional(rollbackFor = Exception.class)
+    public Boolean cancel(CancelVoucherOrderDto dto) {
+        Long voucherId = dto.getVoucherId();
+        Long userId = currentUserId();
+        // 与消费者保持相同锁顺序，避免发券确认和取消互相覆盖。
+        RLock orderLock = serviceLockTool.getLock(LockType.Reentrant, SECKILL_VOUCHER_ORDER + ":" + voucherId, userId);
+        serviceLockTool.lockForTransaction(orderLock);
+        VoucherOrder order = baseMapper.findNormal(userId, voucherId, OrderStatus.NORMAL.getCode());
+        if (order == null) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_ORDER_NOT_EXIST);
+        }
+        long traceId = IdWorker.getId();
+        RLock stockLock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
+        serviceLockTool.lockForTransaction(stockLock);
+        var sale = seckillVoucherMapper.findByVoucherId(voucherId);
+        if (sale == null) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
+        }
+        boolean cancelled = update(Wrappers.<VoucherOrder>lambdaUpdate()
+                .eq(VoucherOrder::getUserId, userId).eq(VoucherOrder::getVoucherId, voucherId)
+                .eq(VoucherOrder::getId, order.getId()).eq(VoucherOrder::getStatus, OrderStatus.NORMAL.getCode())
+                .set(VoucherOrder::getStatus, OrderStatus.CANCEL.getCode())
+                .set(VoucherOrder::getUpdateTime, LocalDateTime.now()));
+        VoucherReconcileLogDto logEntry = new VoucherReconcileLogDto()
+                .setOrderId(order.getId()).setUserId(userId).setVoucherId(voucherId)
+                .setTraceId(traceId).setLogType(LogType.RESTORE.getCode()).setBusinessType(BusinessType.CANCEL.getCode())
+                .setBeforeQty(sale.getStock()).setChangeQty(1).setAfterQty(sale.getStock() + 1)
+                .setDetail("cancel voucher order");
+        if (!cancelled || !seckillVoucherService.rollbackStock(voucherId)
+                || !voucherReconcileLogService.saveReconcileLog(logEntry)) {
+            throw new CityHubFrameException("取消领取失败");
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                redisVoucherData.cancelCommitted(order, traceId, sale.getStock());
+            }
+        });
+        events.publishEvent(new StockReleased(voucherId, userId, 1));
+        return true;
     }
     
     @Override
     public boolean autoIssueVoucherToEarliestSubscriber(final Long voucherId, final Long excludeUserId) {
-        return false;
+        RLock lock = serviceLockTool.getLock(LockType.Reentrant, "seckill:auto-issue", voucherId);
+        serviceLockTool.acquire(lock);
+        try {
+            SeckillVoucherFullModel sale = seckillVoucherService.queryByVoucherId(voucherId);
+            LocalDateTime now = LocalDateTime.now();
+            if (!VoucherStatus.AVAILABLE.getCode().equals(sale.getStatus()) || sale.getBeginTime() == null
+                    || sale.getEndTime() == null || now.isBefore(sale.getBeginTime()) || !now.isBefore(sale.getEndTime())) {
+                return false;
+            }
+            seckillVoucherService.loadVoucherStock(voucherId);
+            return findEarliestCandidateAndIssue(sale, excludeUserId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private boolean findEarliestCandidateAndIssue(SeckillVoucherFullModel sale, Long excludeUserId) {
+        Long voucherId = sale.getVoucherId();
+        String queue = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId));
+        String purchased = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_USER_TAG_KEY, voucherId));
+        // 按分值游标翻页，前一页有成员出队时不会跳过下一位。筛选期间绝不提前出队。
+        double nextScore = 0;
+        while (true) {
+            Set<ZSetOperations.TypedTuple<String>> page = redis.opsForZSet()
+                    .rangeByScoreWithScores(queue, nextScore, Double.POSITIVE_INFINITY, 0, 50);
+            if (page == null || page.isEmpty()) {
+                return false;
+            }
+            for (var candidate : page) {
+                long score = candidate.getScore().longValue();
+                nextScore = score + 1;
+                String member = candidate.getValue();
+                Long userId;
+                try {
+                    userId = Long.valueOf(member);
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (userId <= 0 || userId.equals(excludeUserId)
+                        || Boolean.TRUE.equals(redis.opsForSet().isMember(purchased, member))) {
+                    continue;
+                }
+                try {
+                    if (issueToCandidate(sale, userId, score)) {
+                        return true;
+                    }
+                } catch (CityHubFrameException ex) {
+                    // 筛选后对方自己下了单或取消了订阅，继续尝试下一位。
+                    if (BaseCode.SECKILL_VOUCHER_CLAIM.getCode().equals(ex.getCode())
+                            || BaseCode.VOUCHER_SUBSCRIPTION_CHANGED.getCode().equals(ex.getCode())) {
+                        continue;
+                    }
+                    if (BaseCode.SECKILL_VOUCHER_STOCK_INSUFFICIENT.getCode().equals(ex.getCode())) {
+                        return false;
+                    }
+                    throw ex;
+                }
+            }
+        }
+    }
+
+    private boolean issueToCandidate(SeckillVoucherFullModel sale, Long userId, long score) {
+        try {
+            verifyUserLevel(sale, userId);
+        } catch (CityHubFrameException ineligible) {
+            // 保留原顺位，用户等级变化后下次补库存仍可参与。
+            return false;
+        }
+        reserveAndSend(sale, userId, score);
+        return true;
     }
 }

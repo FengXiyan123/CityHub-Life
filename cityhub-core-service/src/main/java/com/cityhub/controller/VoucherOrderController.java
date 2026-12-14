@@ -1,5 +1,6 @@
 package com.cityhub.controller;
 
+import com.cityhub.dto.CancelVoucherOrderDto;
 import com.cityhub.dto.GetVoucherOrderByVoucherIdDto;
 import com.cityhub.dto.GetVoucherOrderDto;
 import com.cityhub.dto.Result;
@@ -32,6 +33,11 @@ public class VoucherOrderController {
     private final IVoucherOrderService voucherOrderService;
     private final RateLimitHandler rateLimitHandler;
     private final ISeckillAccessTokenService accessTokenService;
+
+    @PostMapping("/cancel")
+    public Result<Boolean> cancel(@Valid @RequestBody CancelVoucherOrderDto dto) {
+        return Result.ok(voucherOrderService.cancel(dto));
+    }
 
     @GetMapping("/seckill/token/{id}")
     public Result<String> issueSeckillAccessToken(@PathVariable("id") Long voucherId, HttpServletResponse response) {

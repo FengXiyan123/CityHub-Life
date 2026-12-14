@@ -1,6 +1,8 @@
 package com.cityhub.dto;
 
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -24,5 +26,6 @@ public class VoucherSubscribeBatchDto implements Serializable {
      * 优惠券id集合
      * */
     @NotNull
-    private List<Long> voucherIdList;
+    @Size(max = 100)
+    private List<@NotNull @Positive Long> voucherIdList;
 }
