@@ -17,6 +17,8 @@ public interface IUserInfoService extends IService<UserInfo> {
      * @return 结果
      */
     UserInfo getByUserId(Long userId);
+
+    void refreshLevelMembership(Long userId);
     
     /**
      * 更新用户等级，并维护等级倒排索引集合

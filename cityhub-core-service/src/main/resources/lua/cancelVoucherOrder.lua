@@ -1,7 +1,11 @@
 -- 只在数据库取消事务提交后执行；库存按数据库剩余量减去待确认数重新加载。
 local user = ARGV[1]
 redis.call('DEL', KEYS[1])
-redis.call('SREM', KEYS[2], user)
+local owner = redis.call('HGET', KEYS[7], user)
+if not owner or owner == ARGV[3] then
+    redis.call('SREM', KEYS[2], user)
+    redis.call('HDEL', KEYS[7], user)
+end
 redis.call('SREM', KEYS[3], user)
 redis.call('ZREM', KEYS[4], user)
 redis.call('HDEL', KEYS[5], user)

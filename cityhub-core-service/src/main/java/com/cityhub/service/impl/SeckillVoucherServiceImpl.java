@@ -58,19 +58,19 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
         RedisKeyBuild voucherKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_TAG_KEY, voucherId);
         RedisKeyBuild nullKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_VOUCHER_NULL_TAG_KEY, voucherId);
 
-        // 1. 本地命中无需访问 Redis；空值使用独立的键，不能作为优惠券详情返回。
-        SeckillVoucherFullModel details = seckillVoucherLocalCache.get(voucherKey.getRelKey());
-        if (details != null) {
-            return details;
-        }
-        if (seckillVoucherLocalCache.get(nullKey.getRelKey()) != null) {
-            throw new CityHubFrameException("秒杀优惠券不存在");
-        }
-
-        // 2. 读锁与更新、广播失效共用锁名，避免数据库提交后又回填旧快照。
         RLock readLock = serviceLockTool.getLock(LockType.Read, UPDATE_SECKILL_VOUCHER_LOCK, voucherId);
         serviceLockTool.acquire(readLock);
         try {
+            // 1. 本地命中无需读取远端快照；读锁与修改和广播失效共用锁名。
+            SeckillVoucherFullModel details = seckillVoucherLocalCache.get(voucherKey.getRelKey());
+            if (details != null) {
+                return details;
+            }
+            if (seckillVoucherLocalCache.get(nullKey.getRelKey()) != null) {
+                throw new CityHubFrameException("秒杀优惠券不存在");
+            }
+
+            // 2. Redis 命中时同步回填当前实例。
             details = redisCache.get(voucherKey, SeckillVoucherFullModel.class);
             if (details != null) {
                 seckillVoucherLocalCache.put(voucherKey.getRelKey(), details);
@@ -135,9 +135,22 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
     
     @Override
     public void loadVoucherStock(Long voucherId) {
+        availableStock(voucherId);
+    }
+
+    @Override
+    public int availableStock(Long voucherId) {
         RedisKeyBuild stockKey = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, voucherId);
-        if (redisCache.hasKey(stockKey)) {
-            return;
+        RLock read = serviceLockTool.getLock(LockType.Read, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
+        serviceLockTool.acquire(read);
+        try {
+            Integer stock = redisCache.get(stockKey, Integer.class);
+            if (stock != null) {
+                return stock;
+            }
+        } finally {
+            // 不能在持读锁时升级为写锁，释放后再做双重检测。
+            read.unlock();
         }
         if (!bloomFilterHandlerFactory.get(BLOOM_FILTER_HANDLER_VOUCHER).contains(voucherId)) {
             throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
@@ -147,8 +160,9 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
         serviceLockTool.acquire(lock);
         try {
-            if (redisCache.hasKey(stockKey)) {
-                return;
+            Integer cached = redisCache.get(stockKey, Integer.class);
+            if (cached != null) {
+                return cached;
             }
             SeckillVoucher sale = baseMapper.findByVoucherId(voucherId);
             if (sale == null) {
@@ -160,6 +174,7 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
             long available = Math.max(0L, sale.getStock() - reserved);
             long seconds = Math.max(1L, Duration.between(LocalDateTime.now(), sale.getEndTime()).getSeconds());
             redisCache.setIfAbsent(stockKey, Long.toString(available), seconds, TimeUnit.SECONDS);
+            return Math.toIntExact(available);
         } finally {
             lock.unlock();
         }

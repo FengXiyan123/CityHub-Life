@@ -48,6 +48,8 @@ if redis.call('hexists', traceLogKey, traceId) == 1 or redis.call('zscore', pend
     return cjson.encode({code = 10006})
 end
 local beforeQty = tonumber(stock)
+-- 已购集合只能表示是否占用，另存归属订单，便于补偿时识别后续新预扣。
+redis.call('hset', KEYS[6], userId, orderId)
 local changeQty = 1
 local afterQty = beforeQty - changeQty
 redis.call('incrby', stockKey, -changeQty)
@@ -72,5 +74,6 @@ if ttlSeconds and ttlSeconds > 0 then
   redis.call('expire', traceLogKey, ttlSeconds)
   redis.call('expire', seckillUserKey, ttlSeconds)
   redis.call('expire', pendingKey, ttlSeconds)
+  redis.call('expire', KEYS[6], ttlSeconds)
 end
 return string.format('{"%s": %d, "%s": %s, "%s": %s, "%s": %s}', 'code', 0, 'beforeQty', beforeQty, 'deductQty', changeQty, 'afterQty', afterQty)

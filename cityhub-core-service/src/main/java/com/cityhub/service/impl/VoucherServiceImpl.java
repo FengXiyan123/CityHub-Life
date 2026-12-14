@@ -25,7 +25,9 @@ import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.SeckillVoucherMapper;
 import com.cityhub.mapper.VoucherMapper;
 import com.cityhub.mapper.VoucherOrderMapper;
+import com.cityhub.model.SeckillVoucherFullModel;
 import com.cityhub.operate.VoucherSubscribeOperate;
+import com.cityhub.reminder.VoucherReminderQueue;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyManage;
 import com.cityhub.service.ISeckillVoucherService;
@@ -34,8 +36,9 @@ import com.cityhub.task.VoucherAllocationTask.StockReleased;
 import com.cityhub.utils.UserHolder;
 import com.cityhub.vo.GetSubscribeStatusVo;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.BeanUtils;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -43,8 +46,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static com.cityhub.constant.Constant.BLOOM_FILTER_HANDLER_VOUCHER;
 import static com.cityhub.constant.DistributedLockConstants.UPDATE_SECKILL_VOUCHER_LOCK;
@@ -58,6 +63,7 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
  * @author:FengXiyan
  **/
 @RequiredArgsConstructor
+@Slf4j
 @Service
 public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> implements IVoucherService {
     private final SeckillVoucherMapper seckillMapper;
@@ -71,12 +77,17 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     private final RedisCache redisCache;
     private final StringRedisTemplate redis;
 
-    @Value("${seckill.reminder.ahead.seconds:120}")
-    private long reminderAheadSeconds;
+    private final VoucherReminderQueue reminderQueue;
     
     @Override
     public Long addVoucher(VoucherDto voucherDto) {
-        return null;
+        Voucher voucher = new Voucher();
+        BeanUtils.copyProperties(voucherDto, voucher);
+        voucher.setId(IdWorker.getId()).setType(0);
+        if (!save(voucher)) {
+            throw new CityHubFrameException("保存普通优惠券失败");
+        }
+        return voucher.getId();
     }
     
     @Override
@@ -84,11 +95,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         List<Voucher> vouchers = baseMapper.queryVoucherOfShop(shopId);
         for (Voucher voucher : vouchers) {
             if (voucher.getStock() != null) {
-                Integer stock = redisCache.get(createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY,
-                        voucher.getId()), Integer.class);
-                if (stock != null) {
-                    voucher.setStock(stock);
-                }
+                voucher.setStock(seckillVoucherService.availableStock(voucher.getId()));
             }
         }
         return Result.ok(vouchers);
@@ -103,7 +110,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         }
         long id = IdWorker.getId();
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, id);
-        serviceLockTool.lockForTransaction(lock, () -> invalidationPublisher.publishInvalidate(id, "create"));
+        serviceLockTool.lockForTransaction(lock);
+        serviceLockTool.lockForTransaction(serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id));
         // 提交前将新券加入共享过滤器，避免首次请求被误拦。
         bloomFilterHandlerFactory.get(BLOOM_FILTER_HANDLER_VOUCHER).add(id);
         Voucher voucher = new Voucher().setId(id).setShopId(dto.getShopId()).setType(1)
@@ -116,7 +124,36 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         if (!save(voucher) || seckillMapper.insert(sale) != 1) {
             throw new CityHubFrameException("保存秒杀优惠券失败");
         }
+        // 只在提交后预热，回滚时既不发布可售库存，也不产生提醒。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    warmVoucherCache(voucher, sale);
+                } catch (RuntimeException ex) {
+                    log.error("新券预热失败，回退到按需加载 voucherId={}", id, ex);
+                    invalidationPublisher.publishInvalidate(id, "update");
+                }
+                sendDelayedVoucherReminder(sale);
+            }
+        });
         return id;
+    }
+
+    private void warmVoucherCache(Voucher voucher, SeckillVoucher sale) {
+        Long id = sale.getVoucherId();
+        long ttl = Math.max(1, Duration.between(LocalDateTime.now(), sale.getEndTime()).getSeconds());
+        var details = new SeckillVoucherFullModel();
+        BeanUtils.copyProperties(sale, details, "stock");
+        details.setShopId(voucher.getShopId()).setStatus(voucher.getStatus());
+        redisCache.del(createRedisKey(RedisKeyManage.SECKILL_VOUCHER_NULL_TAG_KEY, id));
+        redisCache.set(createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, id), sale.getStock(), ttl, TimeUnit.SECONDS);
+        redisCache.set(createRedisKey(RedisKeyManage.SECKILL_VOUCHER_TAG_KEY, id), details, ttl, TimeUnit.SECONDS);
+        invalidationPublisher.publishLocalInvalidation(id, "create");
+    }
+
+    public void sendDelayedVoucherReminder(SeckillVoucher sale) {
+        reminderQueue.schedule(sale.getVoucherId(), sale.getBeginTime());
     }
     
     @Override
@@ -139,7 +176,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         }
         // 先持写锁，再读取旧数据。提交成功后清理缓存并广播，回滚只释放写锁。
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, id);
-        serviceLockTool.lockForTransaction(lock, () -> invalidationPublisher.publishInvalidate(id, "update"));
+        serviceLockTool.lockForTransaction(lock);
+        serviceLockTool.lockForTransaction(serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id));
         SeckillVoucher current = seckillMapper.findByVoucherId(id);
         if (current == null || (!changeBase && getById(id) == null)) {
             throw new CityHubFrameException("秒杀优惠券不存在");
@@ -164,6 +202,16 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                 throw new CityHubFrameException("更新秒杀优惠券失败");
             }
         }
+        LocalDateTime begin = dto.getBeginTime() == null ? current.getBeginTime() : dto.getBeginTime();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                invalidationPublisher.publishInvalidate(id, "update");
+                if (dto.getBeginTime() != null || dto.getStatus() != null) {
+                    reminderQueue.schedule(id, begin);
+                }
+            }
+        });
     }
 
     private static void checkPeriod(LocalDateTime begin, LocalDateTime end) {
@@ -179,6 +227,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         if (id == null || id <= 0 || dto.getInitStock() == null || dto.getInitStock() < 1) {
             throw new CityHubFrameException("优惠券 ID 或初始库存无效");
         }
+        // 同时涉及详情和库存时统一先锁详情，避免更新活动时间与调整库存交叉覆盖。
+        serviceLockTool.lockForTransaction(serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, id));
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id);
         serviceLockTool.lockForTransaction(lock);
         SeckillVoucher sale = seckillMapper.findByVoucherId(id);
@@ -192,7 +242,10 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         // 不能把尚在 Kafka 中排队的预扣份额减掉，重建库存时也会扣除同一批预扣。
         long remaining = (long) sale.getStock() + delta;
         String pending = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, id));
-        if (remaining < redis.opsForZSet().zCard(pending) || remaining > Integer.MAX_VALUE) {
+        long available = remaining - redis.opsForZSet().zCard(pending);
+        var stockKey = createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, id);
+        Integer oldRedisStock = redisCache.get(stockKey, Integer.class);
+        if (available < 0 || remaining > Integer.MAX_VALUE || (oldRedisStock != null && (long) oldRedisStock + delta < 0)) {
             throw new CityHubFrameException(BaseCode.AFTER_SECKILL_VOUCHER_REMAIN_STOCK_NOT_NEGATIVE_NUMBER);
         }
         if (seckillMapper.update(null, Wrappers.<SeckillVoucher>lambdaUpdate()
@@ -205,7 +258,16 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                invalidationPublisher.publishInvalidate(id, "stock");
+                // 冷缓存也要扣除已售及待确认份额。用活动截止时间约束 TTL，不延长可售期。
+                try {
+                    long ttl = Math.max(1, Duration.between(LocalDateTime.now(), sale.getEndTime()).getSeconds());
+                    redisCache.set(stockKey, available, ttl, TimeUnit.SECONDS);
+                    redisCache.del(createRedisKey(RedisKeyManage.SECKILL_VOUCHER_TAG_KEY, id));
+                    invalidationPublisher.publishLocalInvalidation(id, "stock");
+                } catch (RuntimeException ex) {
+                    log.error("库存同步失败，触发失效补偿 voucherId={}", id, ex);
+                    invalidationPublisher.publishInvalidate(id, "update");
+                }
             }
         });
         if (delta > 0) {
@@ -270,7 +332,11 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     
     
     @Override
-    public void delayVoucherReminder(DelayVoucherReminderDto delayVoucherReminderDto) {
-        
+    public void delayVoucherReminder(DelayVoucherReminderDto dto) {
+        if (dto.getDelaySeconds() == null || dto.getDelaySeconds() < 0) {
+            throw new CityHubFrameException("提醒延迟不能为负数");
+        }
+        var sale = seckillVoucherService.queryByVoucherId(dto.getVoucherId());
+        reminderQueue.scheduleAfter(dto.getVoucherId(), sale.getBeginTime(), dto.getDelaySeconds());
     }
 }

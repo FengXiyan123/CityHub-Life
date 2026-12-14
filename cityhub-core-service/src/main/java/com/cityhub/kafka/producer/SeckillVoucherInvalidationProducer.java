@@ -95,8 +95,10 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
                 }
                 pending.release();
                 if (deadLetter) {
-                    metrics.count("send_dlq");
+                    metrics.count("send_dlq", "topic", topic);
                     AUDIT.warn("DLQ_PUBLISH topic={} event={}", target, event);
+                } else {
+                    metrics.count("send_success", "topic", topic);
                 }
             });
         } catch (RuntimeException ex) {
@@ -107,11 +109,11 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
     private void afterSendFailure(SeckillVoucherInvalidationMessage event, boolean deadLetter, long delay, Throwable error) {
         if (deadLetter) {
             pending.release();
-            metrics.count("send_dlq_failures");
+            metrics.count("send_dlq_failures", "topic", topic);
             AUDIT.error("DLQ_SEND_FAILED event={}", event, error);
             return;
         }
-        metrics.count("send_failures");
+        metrics.count("send_failures", "topic", topic);
         String message = error.toString();
         String summary = message.substring(0, Math.min(message.length(), 256));
         log.warn("广播失败 uuid={} voucherId={} retries={} error={}",
@@ -122,7 +124,7 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
         if (exhausted) {
             schedule(next, true, 0, delay);
         } else {
-            metrics.count("send_retries");
+            metrics.count("send_retries", "topic", topic);
             long nextDelay = delay > maxDelay / 2 ? maxDelay : delay * 2;
             schedule(next, false, delay, nextDelay);
         }
