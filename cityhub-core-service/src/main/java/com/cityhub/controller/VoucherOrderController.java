@@ -3,13 +3,21 @@ package com.cityhub.controller;
 import com.cityhub.dto.GetVoucherOrderByVoucherIdDto;
 import com.cityhub.dto.GetVoucherOrderDto;
 import com.cityhub.dto.Result;
+import com.cityhub.execute.RateLimitHandler;
+import com.cityhub.ratelimit.extension.RateLimitScene;
+import com.cityhub.service.ISeckillAccessTokenService;
 import com.cityhub.service.IVoucherOrderService;
+import com.cityhub.utils.UserHolder;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -22,9 +30,27 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/voucher-order")
 public class VoucherOrderController {
     private final IVoucherOrderService voucherOrderService;
+    private final RateLimitHandler rateLimitHandler;
+    private final ISeckillAccessTokenService accessTokenService;
+
+    @GetMapping("/seckill/token/{id}")
+    public Result<String> issueSeckillAccessToken(@PathVariable("id") Long voucherId, HttpServletResponse response) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        Long userId = UserHolder.getUser().getId();
+        rateLimitHandler.execute(voucherId, userId, RateLimitScene.ISSUE_TOKEN);
+        return Result.ok(accessTokenService.issueAccessToken(voucherId, userId));
+    }
 
     @PostMapping("/seckill/{id}")
-    public Result<Long> seckillVoucher(@PathVariable("id") Long voucherId) {
+    public Result<Long> seckillVoucher(@PathVariable("id") Long voucherId,
+                                      @RequestParam(name = "accessToken", required = false) String accessToken) {
+        Long userId = UserHolder.getUser().getId();
+        // 先限流，再原子核销。限流拒绝不会消耗尚在有效期内的访问令牌。
+        rateLimitHandler.execute(voucherId, userId, RateLimitScene.SECKILL_ORDER);
+        if (accessTokenService.isEnabled()
+                && !accessTokenService.validateAndConsume(voucherId, userId, accessToken)) {
+            return Result.fail("令牌校验失败或令牌已失效");
+        }
         return voucherOrderService.seckillVoucher(voucherId);
     }
 

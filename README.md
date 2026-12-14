@@ -16,7 +16,7 @@ CityHub-Life 是一个正在重构的本地生活服务项目，围绕商铺查�
 | [`cityhub-sharding`](cityhub-sharding/) | 分库分表相关依赖和兼容代码；实际分片规则在核心服务中。 |
 | [`cityhub-id-generator-framework`](cityhub-id-generator-framework/) | 分布式 ID 生成器模块，待实现。 |
 | [`cityhub-mq-framework`](cityhub-mq-framework/) | `MessageExtend` 封装消息 UUID、业务键、生产时间和载荷；具体抢购消息的收发在核心服务。 |
-| [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | `RedisKeyManage` 定义键模板，`RedisKeyBuild` 生成业务键，`RedisCache` 负责读写和删除。限流模块待实现。 |
+| [`cityhub-redis-tool-framework`](cityhub-redis-tool-framework/) | Redis 键管理、缓存读写、令牌桶和滑动窗口限流、违规统计及临时封禁。 |
 | [`cityhub-redisson-framework`](cityhub-redisson-framework/) | 商铺和秒杀券共用的 ID 布隆过滤器，以及分布式锁、幂等、延迟队列等模块。 |
 | [`cityhub-vue3`](cityhub-vue3/) | 商铺、探店笔记和用户页面。 |
 | [`sql`](sql/) | 本地开发用的 MySQL 建库脚本和两个分库的数据脚本。 |
@@ -31,7 +31,7 @@ mvn validate
 mvn compile
 ```
 
-`validate` 和 `compile` 已在 JDK 17 下通过。完整测试目前会停在测试编译阶段：[Redis 限流测试](cityhub-redis-tool-framework/cityhub-redis-rate-limit-framework/src/test/java/com/cityhub/RedisRateLimitHandlerTest.java)引用的 `RateLimitHandler` 和 `RateLimitScene` 尚未实现。
+`mvn test-compile` 可编译全部模块的主代码和测试代码。运行 [Redis 限流测试](cityhub-redis-tool-framework/cityhub-redis-rate-limit-framework/src/test/java/com/cityhub/RedisRateLimitHandlerTest.java)时需要可用的 Redis，可通过 `-Dspring.data.redis.port=端口号` 指定本地测试实例。
 
 ## 商铺与秒杀券详情缓存
 
@@ -50,13 +50,32 @@ mvn compile
 
 每个实例独立消费广播；发送失败时按 `cache.invalidation` 配置退避重试，[死信消费者](cityhub-core-service/src/main/java/com/cityhub/kafka/consumer/SeckillVoucherInvalidationDlqConsumer.java)仅审计，不自动重放。发送任务保存在进程内，最多同时处理 1,024 条；超限记录 `AUDIT` 和 `seckill_invalidation_overload`。进程异常退出、过载或 Kafka 故障可能导致漏收通知，本地缓存以短过期时间兜底。
 
+## 秒杀动态令牌与防刷
+
+[抢购入口](cityhub-core-service/src/main/java/com/cityhub/controller/VoucherOrderController.java)要求已有登录态，用户身份由 `authorization` 请求头对应的会话确定。访问令牌只用于当前用户和当前券，不能代替登录。
+
+1. `GET /voucher-order/seckill/token/{id}` 领取访问令牌，从响应的 `data` 取值。默认有效期 60 秒；重复申请返回同一枚未使用的令牌，不延长有效期。
+2. `POST /voucher-order/seckill/{id}` 将令牌作为 `accessToken` 请求参数传入。先限流，放行后再用 Lua 原子校验并删除令牌。限流或令牌不匹配不会核销有效令牌；核销后即使抢购失败，再次下单也要重新领取。
+
+[RedisRateLimitHandler](cityhub-redis-tool-framework/cityhub-redis-rate-limit-framework/src/main/java/com/cityhub/execute/RedisRateLimitHandler.java) 按券、入口及身份分别计数，先检查 IP 再检查用户。IP 使用 Servlet 容器解析后的地址；部署在反向代理后时，应由可信代理和容器配置真实客户端地址。
+
+| [配置项](cityhub-core-service/src/main/resources/application.yml) | 默认行为 |
+| --- | --- |
+| `rate-limit.enable-sliding-window` | `false` 使用令牌桶：IP 容量 3，每 5 秒补 3 枚；用户容量 5，每 60 秒补 5 枚。`true` 使用滑动窗口，统计最近窗口内的尝试次数。 |
+| `rate-limit.issue`、`rate-limit.seckill` | 分别覆盖签发和下单的 `ip-window-millis`、`ip-max-attempts`、`user-window-millis`、`user-max-attempts`。省略的字段继承全局值，两个入口不共用配额。 |
+| `rate-limit.ip-whitelist`、`rate-limit.user-whitelist` | 默认均为空。白名单免限流，仍需登录并按要求核销令牌。 |
+| `rate-limit.enable-penalty` | 默认关闭。开启后，同一券下 IP 或用户在 60 秒内累计超限 5 次，临时封禁该维度 300 秒。封禁在签发和下单间共享。 |
+| `seckill.access-token.enabled`、`seckill.access-token.ttl-seconds` | 默认开启下单令牌校验，有效期 60 秒。 |
+
+Micrometer 指标 `seckill_rate_limit` 记录入口尝试、放行和拦截。`seckill_access_token_*` 统计新签发、复用、核销成功与失败。
+
 ## 异步优惠券抢购
 
-以下接口需要登录态，用户身份来自 `authorization` 请求头对应的会话。抢购接口返回的是**受理号**，只有查询到已提交的正常订单才表示购买成功。现有前端下单前还会请求动态令牌；令牌签发、限流、取消和候补发券属于后续模块。
+抢购接口返回的是**受理号**，只有查询到已提交的正常订单才表示购买成功。取消和候补发券属于后续模块。
 
 | POST 路径 | 参数 | 返回值 |
 | --- | --- | --- |
-| `/voucher-order/seckill/{id}` | 路径中的券 ID | Redis 预扣成功并提交异步发送后的订单号 |
+| `/voucher-order/seckill/{id}` | 路径中的券 ID 和请求参数 `accessToken` | Redis 预扣成功并提交异步发送后的订单号 |
 | `/voucher-order/get/seckill/voucher/order-id` | `{"orderId":"订单号"}` | 当前用户已落库的订单号，否则为空 |
 | `/voucher-order/get/seckill/voucher/order-id/by/voucher-id` | `{"voucherId":"券ID"}` | 当前用户购买该券的有效订单号，否则为空 |
 
