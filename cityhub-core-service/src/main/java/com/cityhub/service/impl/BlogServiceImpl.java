@@ -5,8 +5,10 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.dto.Result;
+import com.cityhub.dto.ScrollResult;
 import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Blog;
+import com.cityhub.entity.Follow;
 import com.cityhub.entity.User;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
@@ -14,16 +16,19 @@ import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.BlogMapper;
 import com.cityhub.service.BlogImageService;
 import com.cityhub.service.IBlogService;
+import com.cityhub.service.IFollowService;
 import com.cityhub.service.IShopService;
 import com.cityhub.service.IUserService;
 import com.cityhub.utils.UserHolder;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -33,6 +38,7 @@ import java.util.stream.Collectors;
 
 import static com.cityhub.utils.RedisConstants.BLOG_LIKED_KEY;
 import static com.cityhub.utils.RedisConstants.BLOG_LIKE_BASE_KEY;
+import static com.cityhub.utils.RedisConstants.FEED_KEY;
 import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 
 /**
@@ -41,8 +47,11 @@ import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
  * @author:FengXiyan
  **/
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IBlogService {
+    private static final int FEED_PAGE_SIZE = 2;
+    private final IFollowService followService;
     private final IUserService userService;
     private final IShopService shopService;
     private final BlogImageService images;
@@ -74,6 +83,22 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (!save(note)) {
             throw new CityHubFrameException("发布笔记失败");
         }
+        List<Follow> fans = followService.lambdaQuery().select(Follow::getUserId)
+                .eq(Follow::getFollowUserId, userId).list();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                // 只投递已提交的笔记，取关后保留此前已收到的动态。
+                long publishedAt = System.currentTimeMillis();
+                for (Follow fan : fans) {
+                    try {
+                        redis.opsForZSet().add(FEED_KEY + fan.getUserId(), note.getId().toString(), publishedAt);
+                    } catch (RuntimeException ex) {
+                        log.error("关注动态投递失败 blogId={} userId={}", note.getId(), fan.getUserId(), ex);
+                    }
+                }
+            }
+        });
         return Result.ok(note.getId());
     }
 
@@ -213,7 +238,36 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     }
 
     @Override
-    public Result queryBlogOfFollow(Long max, Integer offset) {
-        return null;
+    public Result<ScrollResult> queryBlogOfFollow(Long max, Integer offset) {
+        if (max == null || max < 0 || offset == null || offset < 0) {
+            return Result.fail("动态游标或偏移量无效");
+        }
+        String key = FEED_KEY + UserHolder.getUser().getId();
+        var tuples = redis.opsForZSet().reverseRangeByScoreWithScores(key, 0, max, offset, FEED_PAGE_SIZE);
+        ScrollResult result = new ScrollResult();
+        result.setList(List.of());
+        result.setMinTime(0L);
+        result.setOffset(0);
+        if (tuples == null || tuples.isEmpty()) {
+            return Result.ok(result);
+        }
+
+        long minTime = max;
+        int skipped = offset;
+        List<Long> ids = new ArrayList<>(tuples.size());
+        for (var tuple : tuples) {
+            ids.add(Long.valueOf(tuple.getValue()));
+            long time = tuple.getScore().longValue();
+            // 同一毫秒可能横跨多页；只有时间戳变化时才重置已读条数。
+            skipped = time == minTime ? skipped + 1 : 1;
+            minTime = time;
+        }
+        Map<Long, Blog> notes = listByIds(ids).stream().collect(Collectors.toMap(Blog::getId, Function.identity()));
+        List<Blog> ordered = ids.stream().map(notes::get).filter(Objects::nonNull).toList();
+        fillBlogDetails(ordered);
+        result.setList(ordered);
+        result.setMinTime(minTime);
+        result.setOffset(skipped);
+        return Result.ok(result);
     }
 }

@@ -23,6 +23,7 @@ import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.SeckillVoucherMapper;
+import com.cityhub.mapper.ShopMapper;
 import com.cityhub.mapper.VoucherMapper;
 import com.cityhub.mapper.VoucherOrderMapper;
 import com.cityhub.model.SeckillVoucherFullModel;
@@ -67,6 +68,7 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 @Service
 public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> implements IVoucherService {
     private final SeckillVoucherMapper seckillMapper;
+    private final ShopMapper shops;
     private final ServiceLockTool serviceLockTool;
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final SeckillVoucherCacheInvalidationPublisher invalidationPublisher;
@@ -81,6 +83,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     
     @Override
     public Long addVoucher(VoucherDto voucherDto) {
+        checkNewVoucher(voucherDto.getShopId(), voucherDto.getType(), 0, voucherDto.getStatus(),
+                voucherDto.getPayValue(), voucherDto.getActualValue());
         Voucher voucher = new Voucher();
         BeanUtils.copyProperties(voucherDto, voucher);
         voucher.setId(IdWorker.getId()).setType(0);
@@ -104,6 +108,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long addSeckillVoucher(SeckillVoucherDto dto) {
+        checkNewVoucher(dto.getShopId(), dto.getType(), 1, dto.getStatus(), dto.getPayValue(), dto.getActualValue());
+        checkLevels(dto.getAllowedLevels(), dto.getMinLevel());
         checkPeriod(dto.getBeginTime(), dto.getEndTime());
         if (dto.getStock() == null || dto.getStock() < 0) {
             throw new CityHubFrameException("库存不能为负或为空");
@@ -134,7 +140,9 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                     log.error("新券预热失败，回退到按需加载 voucherId={}", id, ex);
                     invalidationPublisher.publishInvalidate(id, "update");
                 }
-                sendDelayedVoucherReminder(sale);
+                if (VoucherStatus.AVAILABLE.getCode().equals(voucher.getStatus())) {
+                    sendDelayedVoucherReminder(sale);
+                }
             }
         });
         return id;
@@ -171,17 +179,29 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                 || dto.getType() != null || dto.getStatus() != null;
         boolean changeSale = dto.getBeginTime() != null || dto.getEndTime() != null
                 || dto.getAllowedLevels() != null || dto.getMinLevel() != null;
-        if (!changeBase && !changeSale) {
-            return;
+        if (!changeBase && !changeSale || dto.getAllowedCities() != null) {
+            throw new CityHubFrameException("请提供有效的活动修改字段，当前不支持按城市限制");
         }
+        if (dto.getType() != null && dto.getType() != 1 || dto.getStatus() != null
+                && VoucherStatus.getRc(dto.getStatus()) == null) {
+            throw new CityHubFrameException("秒杀券类型或状态无效");
+        }
+        if (dto.getTitle() != null && dto.getTitle().isBlank()
+                || dto.getSubTitle() != null && dto.getSubTitle().isBlank()) {
+            throw new CityHubFrameException("优惠券标题不能为空");
+        }
+        checkLevels(dto.getAllowedLevels(), dto.getMinLevel());
         // 先持写锁，再读取旧数据。提交成功后清理缓存并广播，回滚只释放写锁。
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, id);
         serviceLockTool.lockForTransaction(lock);
         serviceLockTool.lockForTransaction(serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id));
         SeckillVoucher current = seckillMapper.findByVoucherId(id);
-        if (current == null || (!changeBase && getById(id) == null)) {
+        Voucher original = getById(id);
+        if (current == null || original == null || !Integer.valueOf(1).equals(original.getType())) {
             throw new CityHubFrameException("秒杀优惠券不存在");
         }
+        checkAmounts(dto.getPayValue() == null ? original.getPayValue() : dto.getPayValue(),
+                dto.getActualValue() == null ? original.getActualValue() : dto.getActualValue());
         if (changeBase) {
             Voucher patch = new Voucher().setId(id).setTitle(dto.getTitle()).setSubTitle(dto.getSubTitle())
                     .setRules(dto.getRules()).setPayValue(dto.getPayValue()).setActualValue(dto.getActualValue())
@@ -203,20 +223,48 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
             }
         }
         LocalDateTime begin = dto.getBeginTime() == null ? current.getBeginTime() : dto.getBeginTime();
+        Integer status = dto.getStatus() == null ? original.getStatus() : dto.getStatus();
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
                 invalidationPublisher.publishInvalidate(id, "update");
-                if (dto.getBeginTime() != null || dto.getStatus() != null) {
+                if (VoucherStatus.AVAILABLE.getCode().equals(status)
+                        && (!begin.equals(current.getBeginTime()) || !status.equals(original.getStatus()))) {
                     reminderQueue.schedule(id, begin);
                 }
             }
         });
     }
 
+    private void checkNewVoucher(Long shopId, Integer type, int expectedType, Integer status, Long pay, Long actual) {
+        if (shopId == null || shopId <= 0 || shops.selectById(shopId) == null) {
+            throw new CityHubFrameException("商铺不存在");
+        }
+        if (type == null || type != expectedType || status == null || VoucherStatus.getRc(status) == null) {
+            throw new CityHubFrameException("优惠券类型或状态无效");
+        }
+        checkAmounts(pay, actual);
+    }
+
+    private static void checkAmounts(Long pay, Long actual) {
+        if (pay == null || actual == null || pay < 0 || actual <= 0 || pay > actual) {
+            throw new CityHubFrameException("优惠券金额无效，支付金额不能高于抵扣金额");
+        }
+    }
+
+    private static void checkLevels(String levels, Integer minimum) {
+        if (minimum != null && (minimum < 0 || minimum > 9)
+                || levels != null && !levels.isEmpty() && !levels.matches("[0-9](,[0-9]){0,9}")) {
+            throw new CityHubFrameException("会员等级范围为 0 至 9，多个等级请用英文逗号分隔");
+        }
+    }
+
     private static void checkPeriod(LocalDateTime begin, LocalDateTime end) {
         if (begin == null || end == null || !end.isAfter(begin)) {
             throw new CityHubFrameException("结束时间必须晚于开始时间");
+        }
+        if (!end.isAfter(LocalDateTime.now())) {
+            throw new CityHubFrameException("结束时间必须晚于当前时间");
         }
     }
     
@@ -234,6 +282,9 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         SeckillVoucher sale = seckillMapper.findByVoucherId(id);
         if (sale == null) {
             throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_NOT_EXIST);
+        }
+        if (!sale.getEndTime().isAfter(LocalDateTime.now())) {
+            throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_IS_OVER);
         }
         int delta = dto.getInitStock() - sale.getInitStock();
         if (delta == 0) {
@@ -337,6 +388,9 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
             throw new CityHubFrameException("提醒延迟不能为负数");
         }
         var sale = seckillVoucherService.queryByVoucherId(dto.getVoucherId());
+        if (!VoucherStatus.AVAILABLE.getCode().equals(sale.getStatus())) {
+            throw new CityHubFrameException(BaseCode.VOUCHER_UNAVAILABLE);
+        }
         reminderQueue.scheduleAfter(dto.getVoucherId(), sale.getBeginTime(), dto.getDelaySeconds());
     }
 }

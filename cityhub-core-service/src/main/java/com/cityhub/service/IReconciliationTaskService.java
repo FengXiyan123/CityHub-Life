@@ -7,7 +7,8 @@ package com.cityhub.service;
  **/
 public interface IReconciliationTaskService {
     
-    void reconciliationTaskExecute();
+    /** 返回 false 表示有其他实例正在执行本轮对账。 */
+    boolean reconciliationTaskExecute();
 
     void reconciliationTaskExecute(Long voucherId);
 

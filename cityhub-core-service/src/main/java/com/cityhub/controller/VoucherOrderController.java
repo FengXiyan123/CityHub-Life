@@ -1,5 +1,6 @@
 package com.cityhub.controller;
 
+import com.cityhub.config.AdminOperation;
 import com.cityhub.dto.CancelVoucherOrderDto;
 import com.cityhub.dto.GetVoucherOrderByVoucherIdDto;
 import com.cityhub.dto.GetVoucherOrderDto;
@@ -7,6 +8,7 @@ import com.cityhub.dto.Result;
 import com.cityhub.execute.RateLimitHandler;
 import com.cityhub.ratelimit.extension.RateLimitScene;
 import com.cityhub.service.ISeckillAccessTokenService;
+import com.cityhub.service.IReconciliationTaskService;
 import com.cityhub.service.IVoucherOrderService;
 import com.cityhub.utils.UserHolder;
 import jakarta.servlet.http.HttpServletResponse;
@@ -33,6 +35,13 @@ public class VoucherOrderController {
     private final IVoucherOrderService voucherOrderService;
     private final RateLimitHandler rateLimitHandler;
     private final ISeckillAccessTokenService accessTokenService;
+    private final IReconciliationTaskService reconciliation;
+
+    @AdminOperation(preventRepeat = true)
+    @PostMapping("/reconciliation/task/all")
+    public Result<Void> reconciliationTaskAll() {
+        return reconciliation.reconciliationTaskExecute() ? Result.ok() : Result.fail("对账任务正在执行");
+    }
 
     @PostMapping("/cancel")
     public Result<Boolean> cancel(@Valid @RequestBody CancelVoucherOrderDto dto) {

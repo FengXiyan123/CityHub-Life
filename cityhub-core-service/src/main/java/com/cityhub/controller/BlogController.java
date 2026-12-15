@@ -1,6 +1,7 @@
 package com.cityhub.controller;
 
 import com.cityhub.dto.Result;
+import com.cityhub.dto.ScrollResult;
 import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Blog;
 import com.cityhub.service.IBlogService;
@@ -46,6 +47,12 @@ public class BlogController {
     @GetMapping("/of/me")
     public Result<List<Blog>> queryMyBlog(@RequestParam(value = "current", defaultValue = "1") Integer current) {
         return blogService.queryBlogByUserId(UserHolder.getUser().getId(), current);
+    }
+
+    @GetMapping("/of/follow")
+    public Result<ScrollResult> queryBlogOfFollow(@RequestParam("lastId") Long max,
+                                                 @RequestParam(value = "offset", defaultValue = "0") Integer offset) {
+        return blogService.queryBlogOfFollow(max, offset);
     }
 
     @GetMapping("/of/user")

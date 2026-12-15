@@ -1,6 +1,7 @@
 package com.cityhub.service;
 
 import com.cityhub.dto.Result;
+import com.cityhub.dto.ScrollResult;
 import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Blog;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -26,6 +27,6 @@ public interface IBlogService extends IService<Blog> {
 
     Result<Long> saveBlog(Blog blog);
 
-    Result queryBlogOfFollow(Long max, Integer offset);
+    Result<ScrollResult> queryBlogOfFollow(Long max, Integer offset);
 
 }

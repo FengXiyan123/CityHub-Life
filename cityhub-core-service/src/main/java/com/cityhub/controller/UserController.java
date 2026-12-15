@@ -1,6 +1,7 @@
 package com.cityhub.controller;
 
 import cn.hutool.core.bean.BeanUtil;
+import com.cityhub.config.AdminOperation;
 import com.cityhub.dto.LoginFormDTO;
 import com.cityhub.dto.Result;
 import com.cityhub.dto.UserDTO;
@@ -70,6 +71,14 @@ public class UserController {
             return users.getById(userId) == null ? Result.fail(BaseCode.USER_NOT_EXIST) : Result.ok();
         }
         return Result.ok(UserInfoDTO.from(info, userId.equals(UserHolder.getUser().getId())));
+    }
+
+    @AdminOperation
+    @PostMapping("/level/update")
+    public Result<Void> updateLevel(@RequestParam(value = "userId", required = false) Long userId,
+                                    @RequestParam("newLevel") Integer newLevel) {
+        Long target = userId == null ? UserHolder.getUser().getId() : userId;
+        return userInfoService.updateUserLevel(target, newLevel);
     }
 
     @PostMapping("/sign")
