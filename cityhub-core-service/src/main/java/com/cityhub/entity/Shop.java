@@ -3,6 +3,7 @@ package com.cityhub.entity;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonRawValue;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.experimental.Accessors;
@@ -100,6 +101,8 @@ public class Shop implements Serializable {
     private LocalDateTime updateTime;
 
 
+    // 附近商铺距离（米）。页面直接进行数值运算，不能随长整型 ID 一起转为字符串。
+    @JsonRawValue
     @TableField(exist = false)
     private Double distance;
 }

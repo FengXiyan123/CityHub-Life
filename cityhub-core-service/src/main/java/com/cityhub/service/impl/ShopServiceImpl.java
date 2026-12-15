@@ -1,8 +1,10 @@
 package com.cityhub.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.bloom.BloomFilterHandlerFactory;
+import com.cityhub.cache.ShopGeoInitializer;
 import com.cityhub.dto.Result;
 import com.cityhub.entity.Shop;
 import com.cityhub.exception.CityHubFrameException;
@@ -15,16 +17,31 @@ import com.cityhub.redis.RedisKeyManage;
 import com.cityhub.service.IShopService;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RLock;
+import org.springframework.data.geo.Distance;
+import org.springframework.data.geo.GeoResult;
+import org.springframework.data.geo.GeoResults;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static com.cityhub.constant.Constant.BLOOM_FILTER_HANDLER_SHOP;
 import static com.cityhub.utils.RedisConstants.CACHE_NULL_TTL;
 import static com.cityhub.utils.RedisConstants.CACHE_SHOP_TTL;
 import static com.cityhub.utils.RedisConstants.LOCK_SHOP_KEY;
+import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
+import static com.cityhub.utils.SystemConstants.DEFAULT_PAGE_SIZE;
+import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 
 /**
  * @program:CityHub-Life重构版
@@ -34,9 +51,12 @@ import static com.cityhub.utils.RedisConstants.LOCK_SHOP_KEY;
 @RequiredArgsConstructor
 @Service
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
+    private static final Distance NEARBY_RADIUS = new Distance(5000);
     private final RedisCache redisCache;
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final ServiceLockTool serviceLockTool;
+    private final StringRedisTemplate redis;
+    private final ShopGeoInitializer geoIndex;
 
     @Override
     @Transactional
@@ -128,7 +148,67 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     }
 
     @Override
-    public Result queryShopByType(Integer typeId, Integer current, Double x, Double y) {
-        return null;
+    public Result<List<Shop>> queryShopByName(String name, Integer current) {
+        if (current == null || current < 1) {
+            return Result.fail("页码必须大于 0");
+        }
+        String keyword = name == null ? "" : name.strip();
+        Page<Shop> page = lambdaQuery().like(!keyword.isEmpty(), Shop::getName, keyword)
+                .orderByAsc(Shop::getId).page(new Page<>(current, MAX_PAGE_SIZE, false));
+        return Result.ok(page.getRecords());
     }
+
+    @Override
+    public Result<List<Shop>> queryShopByType(Integer typeId, Integer current, Double x, Double y) {
+        if (typeId == null || typeId < 1 || current == null || current < 1) {
+            return Result.fail("商铺分类和页码必须大于 0");
+        }
+        if (x == null || y == null) {
+            Page<Shop> page = lambdaQuery().eq(Shop::getTypeId, typeId).orderByAsc(Shop::getId)
+                    .page(new Page<>(current, DEFAULT_PAGE_SIZE, false));
+            return Result.ok(page.getRecords());
+        }
+        if (!ShopGeoInitializer.validCoordinates(x, y)) {
+            return Result.fail("经纬度超出有效范围");
+        }
+
+        long end = (long) current * DEFAULT_PAGE_SIZE;
+        long from = end - DEFAULT_PAGE_SIZE;
+        String key = SHOP_GEO_KEY + typeId;
+        GeoReference<String> center = GeoReference.fromCoordinate(x, y);
+        GeoSearchCommandArgs args = GeoSearchCommandArgs.newGeoSearchArgs()
+                .includeDistance().sortAscending().limit(end + 1);
+        GeoResults<GeoLocation<String>> results = redis.opsForGeo().search(key, center, NEARBY_RADIUS, args);
+        if ((results == null || results.getContent().isEmpty()) && geoIndex.restoreIfMissing(typeId)) {
+            results = redis.opsForGeo().search(key, center, NEARBY_RADIUS, args);
+        }
+        if (results == null || results.getContent().size() <= from) {
+            return Result.ok(List.of());
+        }
+
+        // 多取一条判断分页边界。同距商铺跨页时，避免 Redis COUNT 截断后无法按 ID 稳定排序。
+        List<GeoResult<GeoLocation<String>>> hits = results.getContent();
+        if (hits.size() > end && hits.get((int) end - 1).getDistance().equals(hits.get((int) end).getDistance())) {
+            results = redis.opsForGeo().search(key, center, NEARBY_RADIUS,
+                    GeoSearchCommandArgs.newGeoSearchArgs().includeDistance().sortAscending());
+            hits = results == null ? List.of() : results.getContent();
+        }
+        var nearby = hits.stream().map(hit -> new NearbyShop(
+                        Long.parseLong(hit.getContent().getName()), hit.getDistance().getValue()))
+                .sorted(Comparator.comparingDouble(NearbyShop::meters).thenComparingLong(NearbyShop::id))
+                .skip(from).limit(DEFAULT_PAGE_SIZE).toList();
+        if (nearby.isEmpty()) {
+            return Result.ok(List.of());
+        }
+
+        // IN 查询不保证顺序。按 GEO 结果组装当前页，忽略已删除或已变更分类的记录。
+        List<Long> ids = nearby.stream().map(NearbyShop::id).toList();
+        Map<Long, Shop> shops = lambdaQuery().eq(Shop::getTypeId, typeId).in(Shop::getId, ids)
+                .list().stream().collect(Collectors.toMap(Shop::getId, Function.identity()));
+        List<Shop> page = nearby.stream().filter(hit -> shops.containsKey(hit.id()))
+                .map(hit -> shops.get(hit.id()).setDistance(hit.meters())).toList();
+        return Result.ok(page);
+    }
+
+    private record NearbyShop(long id, double meters) {}
 }
