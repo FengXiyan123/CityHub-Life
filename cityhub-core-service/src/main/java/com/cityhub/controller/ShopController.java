@@ -1,11 +1,15 @@
 package com.cityhub.controller;
 
+import com.cityhub.config.AdminOperation;
 import com.cityhub.dto.Result;
 import com.cityhub.entity.Shop;
 import com.cityhub.service.IShopService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,6 +26,18 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ShopController {
     private final IShopService shops;
+
+    @AdminOperation(preventRepeat = true)
+    @PostMapping
+    public Result<Long> saveShop(@RequestBody Shop shop) {
+        return shops.saveShop(shop);
+    }
+
+    @AdminOperation
+    @PutMapping
+    public Result<Void> updateShop(@RequestBody Shop shop) {
+        return shops.update(shop);
+    }
 
     @GetMapping("/{id}")
     public Result<Shop> queryShopById(@PathVariable("id") Long id) {

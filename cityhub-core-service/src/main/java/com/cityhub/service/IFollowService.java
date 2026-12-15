@@ -1,8 +1,11 @@
 package com.cityhub.service;
 
 import com.cityhub.dto.Result;
+import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Follow;
 import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.util.List;
 
 /**
  * @program:CityHub-Life重构版
@@ -11,9 +14,9 @@ import com.baomidou.mybatisplus.extension.service.IService;
  **/
 public interface IFollowService extends IService<Follow> {
 
-    Result follow(Long followUserId, Boolean isFollow);
+    Result<Void> follow(Long followUserId, Boolean isFollow);
 
-    Result isFollow(Long followUserId);
+    Result<Boolean> isFollow(Long followUserId);
 
-    Result followCommons(Long id);
+    Result<List<UserDTO>> followCommons(Long id);
 }

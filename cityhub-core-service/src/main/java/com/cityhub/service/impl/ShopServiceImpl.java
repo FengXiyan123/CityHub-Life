@@ -11,6 +11,7 @@ import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.ShopMapper;
+import com.cityhub.mapper.ShopTypeMapper;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.redis.RedisKeyManage;
@@ -26,7 +27,11 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -57,19 +62,23 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     private final ServiceLockTool serviceLockTool;
     private final StringRedisTemplate redis;
     private final ShopGeoInitializer geoIndex;
+    private final ShopTypeMapper shopTypes;
 
     @Override
     @Transactional
     public Result<Long> saveShop(final Shop shop) {
-        if (shop.getId() == null) {
-            shop.setId(IdWorker.getId());
-        }
+        validateShop(shop, true);
+        shop.setId(IdWorker.getId()).setCreateTime(null).setUpdateTime(null);
+        if (shop.getSold() == null) shop.setSold(0);
+        if (shop.getComments() == null) shop.setComments(0);
+        if (shop.getScore() == null) shop.setScore(0);
         lockForShopWrite(shop.getId());
         // 提交前加入过滤器。即使事务回滚，误判也会由数据库和空值缓存兜底。
         bloomFilterHandlerFactory.get(BLOOM_FILTER_HANDLER_SHOP).add(shop.getId());
         if (!save(shop)) {
             throw new CityHubFrameException("保存商铺失败");
         }
+        refreshAfterCommit(shop, null);
         return Result.ok(shop.getId());
     }
     
@@ -133,17 +142,56 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
             return Result.fail("商铺 ID 无效");
         }
         lockForShopWrite(shop.getId());
+        Shop previous = getById(shop.getId());
+        if (previous == null) {
+            return Result.fail("商铺不存在");
+        }
+        validateShop(shop, false);
+        shop.setCreateTime(null).setUpdateTime(LocalDateTime.now());
         if (!updateById(shop)) {
             throw new CityHubFrameException("商铺不存在");
         }
+        // 部分更新时按数据库最终值维护坐标，不把未传入的字段当作空值。
+        refreshAfterCommit(getById(shop.getId()), previous.getTypeId());
         return Result.ok();
+    }
+
+    private void validateShop(Shop shop, boolean creating) {
+        if ((creating || shop.getName() != null) && !StringUtils.hasText(shop.getName())
+                || (creating || shop.getAddress() != null) && !StringUtils.hasText(shop.getAddress())
+                || (creating || shop.getImages() != null) && !StringUtils.hasText(shop.getImages())) {
+            throw new CityHubFrameException("商铺名称、地址和图片不能为空");
+        }
+        if ((creating || shop.getTypeId() != null)
+                && (shop.getTypeId() == null || shopTypes.selectById(shop.getTypeId()) == null)) {
+            throw new CityHubFrameException("商铺分类不存在");
+        }
+        if ((creating || shop.getX() != null || shop.getY() != null)
+                && (!ShopGeoInitializer.validCoordinates(shop.getX(), shop.getY())
+                || shop.getX() < 0 || shop.getY() < 0)) {
+            throw new CityHubFrameException("请同时提供有效的经纬度，当前商铺表仅支持非负坐标");
+        }
+        if (shop.getAvgPrice() != null && shop.getAvgPrice() < 0
+                || shop.getSold() != null && shop.getSold() < 0
+                || shop.getComments() != null && shop.getComments() < 0
+                || shop.getScore() != null && (shop.getScore() < 0 || shop.getScore() > 50)) {
+            throw new CityHubFrameException("商铺价格、销量、评论数或评分无效");
+        }
     }
 
     private void lockForShopWrite(Long id) {
         RLock lock = serviceLockTool.getLock(LockType.Reentrant, LOCK_SHOP_KEY, id);
-        serviceLockTool.lockForTransaction(lock, () -> {
-            redisCache.del(RedisKeyBuild.createRedisKey(RedisKeyManage.CACHE_SHOP_KEY, id));
-            redisCache.del(RedisKeyBuild.createRedisKey(RedisKeyManage.CACHE_SHOP_KEY_NULL, id));
+        serviceLockTool.lockForTransaction(lock);
+    }
+
+    private void refreshAfterCommit(Shop shop, Long oldTypeId) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                redisCache.del(RedisKeyBuild.createRedisKey(RedisKeyManage.CACHE_SHOP_KEY, shop.getId()));
+                redisCache.del(RedisKeyBuild.createRedisKey(RedisKeyManage.CACHE_SHOP_KEY_NULL, shop.getId()));
+                geoIndex.refresh(shop, oldTypeId);
+            }
         });
     }
 

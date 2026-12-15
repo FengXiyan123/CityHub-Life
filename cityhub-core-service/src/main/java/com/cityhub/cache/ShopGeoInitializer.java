@@ -54,6 +54,35 @@ public class ShopGeoInitializer implements ApplicationRunner {
         return rebuild(typeId, true);
     }
 
+    /** 与整类重建串行，避免刚写入的坐标被旧快照覆盖。每次仅持有一个分类锁。 */
+    public void refresh(Shop shop, Long previousType) {
+        if (previousType != null && !previousType.equals(shop.getTypeId())) {
+            changeLocation(previousType, shop, true);
+        }
+        changeLocation(shop.getTypeId(), shop, false);
+    }
+
+    private void changeLocation(long typeId, Shop shop, boolean remove) {
+        String key = SHOP_GEO_KEY + typeId;
+        RLock lock = locks.getLock(LockType.Reentrant, "lock:shop:geo", typeId);
+        locks.acquire(lock);
+        try {
+            if (remove) {
+                redis.opsForGeo().remove(key, shop.getId().toString());
+            } else if (!Boolean.TRUE.equals(redis.hasKey(key))) {
+                // 整个分类被淘汰时只写一家会让其他商铺一直查不到。
+                rebuild(typeId, true);
+            } else {
+                redis.opsForGeo().add(key, new Point(shop.getX(), shop.getY()), shop.getId().toString());
+            }
+        } catch (RuntimeException ex) {
+            log.error("商铺已提交，清理待重建的 GEO 索引 typeId={}", typeId, ex);
+            redis.delete(key);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private boolean rebuild(long typeId, boolean onlyIfMissing) {
         String key = SHOP_GEO_KEY + typeId;
         RLock lock = locks.getLock(LockType.Reentrant, "lock:shop:geo", typeId);

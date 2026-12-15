@@ -8,6 +8,7 @@ import com.cityhub.enums.BusinessType;
 import com.cityhub.enums.LogType;
 import com.cityhub.enums.OrderStatus;
 import com.cityhub.enums.ReconciliationStatus;
+import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.SeckillVoucherMapper;
@@ -87,13 +88,14 @@ public class ReconciliationTaskServiceImpl implements IReconciliationTaskService
     @Override
     @Scheduled(fixedDelayString = "${seckill.reconciliation.interval-ms:10000}",
             initialDelayString = "${seckill.reconciliation.interval-ms:10000}")
-    public void reconciliationTaskExecute() {
+    public boolean reconciliationTaskExecute() {
         RLock task = locks.getLock(LockType.Reentrant, "seckill:reconciliation", 0);
         if (!task.tryLock()) {
-            return;
+            return false;
         }
         try {
             long cursor = 0;
+            int failures = 0;
             while (true) {
                 List<SeckillVoucher> page = sales.idsAfter(cursor);
                 if (page.isEmpty()) {
@@ -105,10 +107,15 @@ public class ReconciliationTaskServiceImpl implements IReconciliationTaskService
                     } catch (RuntimeException ex) {
                         metrics.count("reconciliation", "error");
                         log.error("券对账失败 voucherId={}", sale.getVoucherId(), ex);
+                        failures++;
                     }
                 }
                 cursor = page.get(page.size() - 1).getId();
             }
+            if (failures > 0) {
+                throw new CityHubFrameException("本轮有 " + failures + " 张券对账失败，请查看日志");
+            }
+            return true;
         } finally {
             task.unlock();
         }

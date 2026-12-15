@@ -1,6 +1,12 @@
 package com.cityhub.controller;
 
+import com.cityhub.config.AdminOperation;
+import com.cityhub.dto.DelayVoucherReminderDto;
 import com.cityhub.dto.Result;
+import com.cityhub.dto.SeckillVoucherDto;
+import com.cityhub.dto.UpdateSeckillVoucherDto;
+import com.cityhub.dto.UpdateSeckillVoucherStockDto;
+import com.cityhub.dto.VoucherDto;
 import com.cityhub.dto.VoucherSubscribeBatchDto;
 import com.cityhub.dto.VoucherSubscribeDto;
 import com.cityhub.entity.Voucher;
@@ -30,6 +36,39 @@ import java.util.List;
 public class VoucherController {
     private final IVoucherService voucherService;
     private final IAutoIssueNotifyService notifications;
+
+    @AdminOperation(preventRepeat = true)
+    @PostMapping
+    public Result<Long> addVoucher(@Valid @RequestBody VoucherDto dto) {
+        return Result.ok(voucherService.addVoucher(dto));
+    }
+
+    @AdminOperation(preventRepeat = true)
+    @PostMapping("/seckill")
+    public Result<Long> addSeckillVoucher(@Valid @RequestBody SeckillVoucherDto dto) {
+        return Result.ok(voucherService.addSeckillVoucher(dto));
+    }
+
+    @AdminOperation
+    @PostMapping("/update/seckill")
+    public Result<Void> updateSeckillVoucher(@Valid @RequestBody UpdateSeckillVoucherDto dto) {
+        voucherService.updateSeckillVoucher(dto);
+        return Result.ok();
+    }
+
+    @AdminOperation
+    @PostMapping("/update/seckill/stock")
+    public Result<Void> updateSeckillVoucherStock(@Valid @RequestBody UpdateSeckillVoucherStockDto dto) {
+        voucherService.updateSeckillVoucherStock(dto);
+        return Result.ok();
+    }
+
+    @AdminOperation(preventRepeat = true)
+    @PostMapping("/delay/voucher/reminder")
+    public Result<Void> delayVoucherReminder(@Valid @RequestBody DelayVoucherReminderDto dto) {
+        voucherService.delayVoucherReminder(dto);
+        return Result.ok();
+    }
 
     @GetMapping("/subscribe/notifications")
     public Result<List<IAutoIssueNotifyService.Notice>> notifications() {
