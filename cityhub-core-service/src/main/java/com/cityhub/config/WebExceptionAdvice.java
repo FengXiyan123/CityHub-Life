@@ -10,6 +10,8 @@ import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -22,6 +24,15 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class WebExceptionAdvice {
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public Result<Void> uploadTooLarge() {
+        return Result.fail("图片大小不能超过 5 MB");
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public Result<Void> missingFile() {
+        return Result.fail("请选择需要上传的文件");
+    }
     
     /**
      * 业务异常

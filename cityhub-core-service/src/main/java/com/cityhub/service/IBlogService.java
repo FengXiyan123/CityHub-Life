@@ -1,8 +1,11 @@
 package com.cityhub.service;
 
 import com.cityhub.dto.Result;
+import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Blog;
 import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.util.List;
 
 /**
  * @program:CityHub-Life重构版
@@ -11,15 +14,17 @@ import com.baomidou.mybatisplus.extension.service.IService;
  **/
 public interface IBlogService extends IService<Blog> {
 
-    Result queryHotBlog(Integer current);
+    Result<List<Blog>> queryHotBlog(Integer current);
 
-    Result queryBlogById(Long id);
+    Result<List<Blog>> queryBlogByUserId(Long userId, Integer current);
 
-    Result likeBlog(Long id);
+    Result<Blog> queryBlogById(Long id);
 
-    Result queryBlogLikes(Long id);
+    Result<Void> likeBlog(Long id);
 
-    Result saveBlog(Blog blog);
+    Result<List<UserDTO>> queryBlogLikes(Long id);
+
+    Result<Long> saveBlog(Blog blog);
 
     Result queryBlogOfFollow(Long max, Integer offset);
 

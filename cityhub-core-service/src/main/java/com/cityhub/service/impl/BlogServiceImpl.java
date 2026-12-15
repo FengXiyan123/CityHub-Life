@@ -1,11 +1,39 @@
 package com.cityhub.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.dto.Result;
+import com.cityhub.dto.UserDTO;
 import com.cityhub.entity.Blog;
+import com.cityhub.entity.User;
+import com.cityhub.exception.CityHubFrameException;
+import com.cityhub.lock.LockType;
+import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.BlogMapper;
+import com.cityhub.service.BlogImageService;
 import com.cityhub.service.IBlogService;
+import com.cityhub.service.IShopService;
+import com.cityhub.service.IUserService;
+import com.cityhub.utils.UserHolder;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static com.cityhub.utils.RedisConstants.BLOG_LIKED_KEY;
+import static com.cityhub.utils.RedisConstants.BLOG_LIKE_BASE_KEY;
+import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 
 /**
  * @program:CityHub-Life重构版
@@ -13,37 +41,175 @@ import org.springframework.stereotype.Service;
  * @author:FengXiyan
  **/
 @Service
+@RequiredArgsConstructor
 public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IBlogService {
-
-
+    private final IUserService userService;
+    private final IShopService shopService;
+    private final BlogImageService images;
+    private final StringRedisTemplate redis;
+    private final ServiceLockTool locks;
 
     @Override
-    public Result queryHotBlog(Integer current) {
-       return null;
+    @Transactional(rollbackFor = Exception.class)
+    public Result<Long> saveBlog(Blog blog) {
+        if (blog.getTitle() == null || blog.getTitle().isBlank() || blog.getTitle().length() > 255) {
+            return Result.fail("请输入 1 至 255 个字符的标题");
+        }
+        if (blog.getContent() == null || blog.getContent().isBlank() || blog.getContent().length() > 2048) {
+            return Result.fail("请输入 1 至 2048 个字符的正文");
+        }
+        if (blog.getImages() == null || blog.getImages().isBlank() || blog.getImages().length() > 2048) {
+            return Result.fail("请上传 1 至 9 张图片");
+        }
+        if (blog.getShopId() == null || blog.getShopId() <= 0 || shopService.getById(blog.getShopId()) == null) {
+            return Result.fail("请选择有效的关联商铺");
+        }
+        Long userId = UserHolder.getUser().getId();
+        images.checkForPublish(userId, blog.getImages());
+
+        // 只采纳可编辑字段，作者、主键、点赞和评论计数由服务端决定。
+        Blog note = new Blog().setId(IdWorker.getId()).setUserId(userId).setShopId(blog.getShopId())
+                .setTitle(blog.getTitle().strip()).setContent(blog.getContent().strip())
+                .setImages(blog.getImages()).setLiked(0).setComments(0);
+        if (!save(note)) {
+            throw new CityHubFrameException("发布笔记失败");
+        }
+        return Result.ok(note.getId());
     }
 
     @Override
-    public Result queryBlogById(Long id) {
-        return null;
+    public Result<List<Blog>> queryHotBlog(Integer current) {
+        if (current == null || current < 1) {
+            return Result.fail("页码必须大于 0");
+        }
+        List<Blog> records = lambdaQuery().orderByDesc(Blog::getLiked, Blog::getCreateTime, Blog::getId)
+                .page(new Page<>(current, MAX_PAGE_SIZE, false)).getRecords();
+        fillBlogDetails(records);
+        return Result.ok(records);
+    }
+
+    @Override
+    public Result<List<Blog>> queryBlogByUserId(Long userId, Integer current) {
+        if (userId == null || userId <= 0 || current == null || current < 1) {
+            return Result.fail("用户 ID 或页码无效");
+        }
+        List<Blog> records = lambdaQuery().eq(Blog::getUserId, userId)
+                .orderByDesc(Blog::getCreateTime, Blog::getId)
+                .page(new Page<>(current, MAX_PAGE_SIZE, false)).getRecords();
+        fillBlogDetails(records);
+        return Result.ok(records);
+    }
+
+    @Override
+    public Result<Blog> queryBlogById(Long id) {
+        Blog blog = getById(id);
+        if (blog == null) {
+            return Result.fail("笔记不存在");
+        }
+        fillBlogDetails(List.of(blog));
+        return Result.ok(blog);
+    }
+
+    private void fillBlogDetails(List<Blog> records) {
+        if (records.isEmpty()) {
+            return;
+        }
+        Map<Long, User> authors = queryUsers(records.stream().map(Blog::getUserId).distinct().toList());
+        for (Blog blog : records) {
+            User author = authors.get(blog.getUserId());
+            if (author != null) {
+                blog.setName(author.getNickName()).setIcon(author.getIcon());
+            }
+            isBlogLiked(blog);
+        }
+    }
+
+    private Map<Long, User> queryUsers(List<Long> ids) {
+        return userService.lambdaQuery().select(User::getId, User::getNickName, User::getIcon)
+                .in(User::getId, ids).list().stream().collect(Collectors.toMap(User::getId, Function.identity()));
     }
 
     private void isBlogLiked(Blog blog) {
-        
+        UserDTO viewer = UserHolder.getUser();
+        blog.setIsLike(viewer != null && redis.opsForZSet()
+                .score(BLOG_LIKED_KEY + blog.getId(), viewer.getId().toString()) != null);
     }
 
     @Override
-    public Result likeBlog(Long id) {
-        return null;
+    @Transactional(rollbackFor = Exception.class)
+    public Result<Void> likeBlog(Long id) {
+        // 同一笔记的切换操作串行到事务完成，避免并发读取同一旧状态。
+        locks.lockForTransaction(locks.getLock(LockType.Reentrant, "lock:blog:like", id));
+        Blog blog = getById(id);
+        if (blog == null) {
+            return Result.fail("笔记不存在");
+        }
+        String key = BLOG_LIKED_KEY + id;
+        String member = UserHolder.getUser().getId().toString();
+        long base = historicalLikes(blog, key);
+        Double previous = redis.opsForZSet().score(key, member);
+        restoreOnRollback(key, member, previous);
+        if (previous == null) {
+            redis.opsForZSet().add(key, member, System.currentTimeMillis());
+        } else {
+            redis.opsForZSet().remove(key, member);
+        }
+        // 写绝对值而不是累加。上一次计数写入中断时，下次切换可以重新对齐。
+        int count = Math.toIntExact(base + redis.opsForZSet().zCard(key));
+        if (!Objects.equals(blog.getLiked(), count)
+                && !lambdaUpdate().eq(Blog::getId, id).set(Blog::getLiked, count).update()) {
+            throw new CityHubFrameException("更新点赞数失败");
+        }
+        return Result.ok();
+    }
+
+    private long historicalLikes(Blog blog, String key) {
+        // 初始 SQL 只有历史赞总数，没有点赞人。首次操作时保留差额，不虚构排行榜成员。
+        String baseKey = BLOG_LIKE_BASE_KEY + blog.getId();
+        String saved = redis.opsForValue().get(baseKey);
+        if (saved != null) {
+            return Long.parseLong(saved);
+        }
+        long base = Math.max(0, Objects.requireNonNullElse(blog.getLiked(), 0) - redis.opsForZSet().zCard(key));
+        redis.opsForValue().set(baseKey, Long.toString(base));
+        return base;
+    }
+
+    private void restoreOnRollback(String key, String member, Double previous) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public int getOrder() {
+                // 在 ServiceLockTool 释放锁之前恢复原有的点赞时间和排名。
+                return Integer.MAX_VALUE - 1;
+            }
+
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    if (previous == null) {
+                        redis.opsForZSet().remove(key, member);
+                    } else {
+                        redis.opsForZSet().add(key, member, previous);
+                    }
+                }
+            }
+        });
     }
 
     @Override
-    public Result queryBlogLikes(Long id) {
-        return null;
-    }
-
-    @Override
-    public Result saveBlog(Blog blog) {
-        return null;
+    public Result<List<UserDTO>> queryBlogLikes(Long id) {
+        if (getById(id) == null) {
+            return Result.fail("笔记不存在");
+        }
+        Set<String> first = redis.opsForZSet().range(BLOG_LIKED_KEY + id, 0, 4);
+        if (first == null || first.isEmpty()) {
+            return Result.ok(List.of());
+        }
+        // 分片查询不保证 IN 的返回顺序，按点赞时间重新组装最早五位用户。
+        List<Long> ids = first.stream().map(Long::valueOf).toList();
+        Map<Long, User> users = queryUsers(ids);
+        return Result.ok(ids.stream().map(users::get).filter(Objects::nonNull)
+                .map(user -> BeanUtil.copyProperties(user, UserDTO.class)).toList());
     }
 
     @Override
