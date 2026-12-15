@@ -3,6 +3,7 @@ package com.cityhub.config;
 import jakarta.annotation.Resource;
 import com.cityhub.utils.LoginInterceptor;
 import com.cityhub.utils.RefreshTokenInterceptor;
+import com.cityhub.utils.SystemConstants;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -28,7 +29,7 @@ public class MvcConfig implements WebMvcConfigurer {
                         "/voucher/list/*",
                         "/voucher/seckill/*",
                         "/shop-type/**",
-                        "/upload/**",
+                        SystemConstants.BLOG_IMAGE_PATH + "**",
                         "/blog/hot",
                         "/user/code",
                         "/user/login",
