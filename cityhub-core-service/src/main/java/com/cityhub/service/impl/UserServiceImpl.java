@@ -17,10 +17,12 @@ import com.cityhub.service.IUserService;
 import com.cityhub.service.LoginCodeSender;
 import com.cityhub.utils.RegexUtils;
 import com.cityhub.utils.SystemConstants;
+import com.cityhub.utils.UserHolder;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.connection.BitFieldSubCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -29,6 +31,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.security.SecureRandom;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -46,6 +51,8 @@ import static com.cityhub.utils.RedisConstants.*;
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final ZoneId SIGN_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter SIGN_MONTH = DateTimeFormatter.ofPattern("yyyyMM");
     private static final DefaultRedisScript<Long> VERIFY = new DefaultRedisScript<>("""
             local code = redis.call('HGET', KEYS[1], 'value')
             if not code then return 0 end
@@ -143,12 +150,41 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     }
 
     @Override
+    public Result<Void> logout(String token) {
+        if (token != null && !token.isBlank()) {
+            redis.delete(LOGIN_USER_KEY + token);
+        }
+        UserHolder.removeUser();
+        return Result.ok();
+    }
+
+    @Override
     public Result<Void> sign() {
-        return null;
+        LocalDate today = LocalDate.now(SIGN_ZONE);
+        // 每月 1 日对应第 0 位，同一天重复设置不会累计次数。
+        redis.opsForValue().setBit(signKey(today), today.getDayOfMonth() - 1, true);
+        return Result.ok();
     }
 
     @Override
     public Result<Integer> signCount() {
-        return null;
+        LocalDate today = LocalDate.now(SIGN_ZONE);
+        List<Long> result = redis.opsForValue().bitField(signKey(today), BitFieldSubCommands.create()
+                .get(BitFieldSubCommands.BitFieldType.unsigned(today.getDayOfMonth())).valueAt(0));
+        if (result == null || result.isEmpty() || result.get(0) == null) {
+            return Result.ok(0);
+        }
+        // 只取月初至今天的位，最低位即今天。遇到断签或月初就停止。
+        long bits = result.get(0);
+        int count = 0;
+        while ((bits & 1L) != 0) {
+            count++;
+            bits >>>= 1;
+        }
+        return Result.ok(count);
+    }
+
+    private String signKey(LocalDate today) {
+        return USER_SIGN_KEY + UserHolder.getUser().getId() + ":" + today.format(SIGN_MONTH);
     }
 }

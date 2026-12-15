@@ -24,6 +24,10 @@ public class JsonCustomSerializer extends BeanSerializerModifier {
 	public List<BeanPropertyWriter> changeProperties(SerializationConfig config, BeanDescription beanDesc,
 			List<BeanPropertyWriter> beanProperties) {
 		for (BeanPropertyWriter writer : beanProperties) {
+			// 尊重 DTO 显式指定的 NON_NULL，避免将隐藏的资料字段写成 false 或空字符串。
+			if (writer.willSuppressNulls()) {
+				continue;
+			}
 			com.fasterxml.jackson.databind.JsonSerializer<Object> js = judgeType(writer);
 			if (js != null) {
 				writer.assignNullSerializer(js);
