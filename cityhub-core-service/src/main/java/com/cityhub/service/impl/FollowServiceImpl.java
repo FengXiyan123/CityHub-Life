@@ -1,7 +1,6 @@
 package com.cityhub.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.dto.Result;
@@ -15,19 +14,22 @@ import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.FollowMapper;
 import com.cityhub.mapper.UserInfoMapper;
+import com.cityhub.redis.RedisCache;
+import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.service.IFollowService;
 import com.cityhub.service.IUserService;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import com.cityhub.utils.UserHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Set;
 
-import static com.cityhub.utils.RedisConstants.FOLLOW_KEY;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
+import static com.cityhub.redis.RedisKeyManage.FOLLOW_KEY;
 
 /**
  * @program:CityHub-Life重构版
@@ -39,7 +41,8 @@ import static com.cityhub.utils.RedisConstants.FOLLOW_KEY;
 @RequiredArgsConstructor
 public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> implements IFollowService {
     private static final String FOLLOW_LOCK = "lock:follow";
-    private final StringRedisTemplate redis;
+    private final SnowflakeIdGenerator idGenerator;
+    private final RedisCache redis;
     private final IUserService users;
     private final UserInfoMapper profiles;
     private final ServiceLockTool locks;
@@ -76,7 +79,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
             if (exists(relation)) {
                 return;
             }
-            if (!save(new Follow().setId(IdWorker.getId()).setUserId(userId).setFollowUserId(target))) {
+            if (!save(new Follow().setId(idGenerator.nextId()).setUserId(userId).setFollowUserId(target))) {
                 throw new CityHubFrameException("关注失败");
             }
         } else if (!remove(relation)) {
@@ -111,8 +114,8 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         }
         ensureFollowSet(userId);
         ensureFollowSet(id);
-        Set<String> common = redis.opsForSet().intersect(FOLLOW_KEY + userId, FOLLOW_KEY + id);
-        if (common == null || common.isEmpty()) {
+        Set<String> common = redis.intersectForSet(createRedisKey(FOLLOW_KEY, userId), createRedisKey(FOLLOW_KEY, id));
+        if (common.isEmpty()) {
             return Result.ok(List.of());
         }
         List<Long> ids = common.stream().map(Long::valueOf).toList();
@@ -122,30 +125,31 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     }
 
     private void syncFollowSet(long userId, long target, boolean following) {
-        String key = FOLLOW_KEY + userId;
+        RedisKeyBuild key = createRedisKey(FOLLOW_KEY, userId);
         try {
-            if (!Boolean.TRUE.equals(redis.hasKey(key))) {
+            if (!redis.hasKey(key)) {
                 // 丢失整个集合时不能只写入这次变更的成员。
                 rebuildFollowSet(userId);
             } else if (following) {
-                redis.opsForSet().add(key, Long.toString(target));
+                redis.addForSet(key, Long.toString(target));
             } else {
-                redis.opsForSet().remove(key, Long.toString(target));
+                redis.removeForSet(key, Long.toString(target));
             }
         } catch (RuntimeException ex) {
             log.warn("关注关系已提交，清理异常索引 userId={}", userId, ex);
-            redis.delete(key);
+            redis.del(key);
         }
     }
 
     private void ensureFollowSet(long userId) {
-        if (Boolean.TRUE.equals(redis.hasKey(FOLLOW_KEY + userId))) {
+        RedisKeyBuild key = createRedisKey(FOLLOW_KEY, userId);
+        if (redis.hasKey(key)) {
             return;
         }
         var lock = locks.getLock(LockType.Reentrant, FOLLOW_LOCK, userId);
         locks.acquire(lock);
         try {
-            if (!Boolean.TRUE.equals(redis.hasKey(FOLLOW_KEY + userId))) {
+            if (!redis.hasKey(key)) {
                 rebuildFollowSet(userId);
             }
         } finally {
@@ -156,8 +160,6 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     private void rebuildFollowSet(long userId) {
         String[] ids = lambdaQuery().select(Follow::getFollowUserId).eq(Follow::getUserId, userId)
                 .list().stream().map(follow -> follow.getFollowUserId().toString()).toArray(String[]::new);
-        if (ids.length > 0) {
-            redis.opsForSet().add(FOLLOW_KEY + userId, ids);
-        }
+        redis.addForSet(createRedisKey(FOLLOW_KEY, userId), ids);
     }
 }

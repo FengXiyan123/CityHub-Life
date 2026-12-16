@@ -1,7 +1,6 @@
 package com.cityhub.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.cityhub.dto.VoucherReconcileLogDto;
 import com.cityhub.entity.VoucherReconcileLog;
 import com.cityhub.enums.BusinessType;
@@ -12,6 +11,8 @@ import com.cityhub.kafka.SeckillVoucherMessage;
 import com.cityhub.mq.MessageExtend;
 import com.cityhub.mapper.VoucherReconcileLogMapper;
 import com.cityhub.service.IVoucherReconcileLogService;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.BeanUtils;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,16 +23,17 @@ import org.springframework.transaction.annotation.Transactional;
  * @author:FengXiyan
  **/
 @Service
+@RequiredArgsConstructor
 public class VoucherReconcileLogServiceImpl extends ServiceImpl<VoucherReconcileLogMapper, VoucherReconcileLog>
         implements IVoucherReconcileLogService {
-    
+    private final SnowflakeIdGenerator idGenerator;
     
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean saveReconcileLog(VoucherReconcileLogDto voucherReconcileLogDto) {
         VoucherReconcileLog row = new VoucherReconcileLog();
         BeanUtils.copyProperties(voucherReconcileLogDto, row);
-        row.setId(IdWorker.getId()).setReconciliationStatus(ReconciliationStatus.PENDING.getCode());
+        row.setId(idGenerator.nextId()).setReconciliationStatus(ReconciliationStatus.PENDING.getCode());
         return save(row);
     }
 

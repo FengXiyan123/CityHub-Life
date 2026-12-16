@@ -6,6 +6,18 @@ package com.cityhub.redis;
  * @author:FengXiyan
  */
 public enum RedisKeyManage {
+    // 这些历史键从未带过环境前缀，迁移后仍读写原键，避免登录态和社交数据分裂。
+    LOGIN_CODE_KEY("login:code:%s", false),
+    LOGIN_COOLDOWN_KEY("login:cooldown:%s", false),
+    LOGIN_USER_KEY("login:token:%s", false),
+    LOCAL_SMS_KEY("local:sms:inbox:%s", false),
+    USER_SIGN_KEY("sign:%s", false),
+    SHOP_GEO_KEY("shop:geo:%s", false),
+    BLOG_LIKED_KEY("blog:liked:%s", false),
+    BLOG_LIKE_BASE_KEY("blog:like:base:%s", false),
+    FEED_KEY("feed:%s", false),
+    FOLLOW_KEY("follows:%s", false),
+
     CACHE_SHOP_KEY("cache:shop:%s"),
     CACHE_SHOP_KEY_NULL("cache:shop_null:%s"),
 
@@ -41,12 +53,22 @@ public enum RedisKeyManage {
     DB_SECKILL_ORDER_KEY("seckill:order:%s");
 
     private final String template;
+    private final boolean prefixed;
 
     RedisKeyManage(String template) {
-        this.template = template;
+        this(template, true);
     }
 
-    String format(long id) {
-        return template.replace("%s", Long.toString(id));
+    RedisKeyManage(String template, boolean prefixed) {
+        this.template = template;
+        this.prefixed = prefixed;
+    }
+
+    boolean prefixed() {
+        return prefixed;
+    }
+
+    String format(String id) {
+        return template.replace("%s", id);
     }
 }

@@ -3,7 +3,6 @@ package com.cityhub.delay;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Set;
@@ -13,7 +12,6 @@ import java.util.Set;
  * @description: 以到期毫秒为分值的延迟队列，处理完成后才移除任务
  * @author:FengXiyan
  */
-@Component
 @RequiredArgsConstructor
 public class DelayQueueContext {
     private final StringRedisTemplate redis;

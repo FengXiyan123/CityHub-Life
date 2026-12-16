@@ -14,8 +14,6 @@ import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.redis.RedisKeyManage;
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -31,9 +29,7 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
  * @description: 按券和入口场景执行 IP、用户两级限流，统一处理封禁与指标
  * @author:FengXiyan
  */
-@Component
 @RequiredArgsConstructor
-@EnableConfigurationProperties(SeckillRateLimitConfigProperties.class)
 public class RedisRateLimitHandler implements RateLimitHandler {
     private final RedisCache redisCache;
     private final SeckillRateLimitConfigProperties properties;

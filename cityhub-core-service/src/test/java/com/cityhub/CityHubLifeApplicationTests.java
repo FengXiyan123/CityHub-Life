@@ -4,7 +4,7 @@ import jakarta.annotation.Resource;
 import com.cityhub.entity.Shop;
 import com.cityhub.service.impl.ShopServiceImpl;
 import com.cityhub.utils.CacheClient;
-import com.cityhub.utils.RedisIdWorker;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.geo.Point;
@@ -15,14 +15,15 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.cityhub.utils.RedisConstants.CACHE_SHOP_KEY;
-import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
+import static com.cityhub.redis.RedisKeyManage.SHOP_GEO_KEY;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @SpringBootTest
 class CityHubLifeApplicationTests {
@@ -34,31 +35,16 @@ class CityHubLifeApplicationTests {
     private ShopServiceImpl shopService;
 
     @Resource
-    private RedisIdWorker redisIdWorker;
+    private SnowflakeIdGenerator idGenerator;
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
 
-    private ExecutorService es = Executors.newFixedThreadPool(500);
-
     @Test
-    void testIdWorker() throws InterruptedException {
-        CountDownLatch latch = new CountDownLatch(300);
-
-        Runnable task = () -> {
-            for (int i = 0; i < 100; i++) {
-                long id = redisIdWorker.nextId("order");
-                System.out.println("id = " + id);
-            }
-            latch.countDown();
-        };
-        long begin = System.currentTimeMillis();
-        for (int i = 0; i < 300; i++) {
-            es.submit(task);
-        }
-        latch.await();
-        long end = System.currentTimeMillis();
-        System.out.println("time = " + (end - begin));
+    void testIdWorker() {
+        var ids = ConcurrentHashMap.<Long>newKeySet();
+        IntStream.range(0, 30_000).parallel().forEach(i -> ids.add(idGenerator.nextId()));
+        assertEquals(30_000, ids.size());
     }
 
     @Test
@@ -77,7 +63,7 @@ class CityHubLifeApplicationTests {
         for (Map.Entry<Long, List<Shop>> entry : map.entrySet()) {
             // 3.1.获取类型id
             Long typeId = entry.getKey();
-            String key = SHOP_GEO_KEY + typeId;
+            String key = createRedisKey(SHOP_GEO_KEY, typeId).getRelKey();
             // 3.2.获取同类型的店铺的集合
             List<Shop> value = entry.getValue();
             List<RedisGeoCommands.GeoLocation<String>> locations = new ArrayList<>(value.size());

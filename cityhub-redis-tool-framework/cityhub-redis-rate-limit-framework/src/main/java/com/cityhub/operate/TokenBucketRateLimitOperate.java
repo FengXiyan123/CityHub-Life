@@ -5,7 +5,6 @@ import com.cityhub.redis.RedisKeyBuild;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.stereotype.Component;
 
 import java.util.List;
 
@@ -14,7 +13,6 @@ import java.util.List;
  * @description: 按 Redis 时间补充并扣减令牌桶配额
  * @author:FengXiyan
  */
-@Component
 @RequiredArgsConstructor
 public class TokenBucketRateLimitOperate {
     private static final DefaultRedisScript<Long> SCRIPT = new DefaultRedisScript<>();

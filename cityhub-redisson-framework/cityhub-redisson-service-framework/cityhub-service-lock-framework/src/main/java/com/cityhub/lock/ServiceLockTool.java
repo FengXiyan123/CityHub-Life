@@ -1,34 +1,30 @@
 package com.cityhub.lock;
 
 import com.cityhub.exception.CityHubFrameException;
+import com.cityhub.lockinfo.LockInfoHandle;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.concurrent.TimeUnit;
-
-import static com.cityhub.constant.Constant.SPRING_INJECT_PREFIX_DISTINCTION_NAME;
 
 /**
  * @program:CityHub-Life重构版
  * @description: 构造指定业务资源的 Redisson 锁，统一等待上限和事务解锁时机
  * @author:FengXiyan
  */
-@Component
 public class ServiceLockTool {
     private final RedissonClient redisson;
-    private final String prefix;
+    private final LockInfoHandle lockNames;
 
-    public ServiceLockTool(RedissonClient redisson, @Value(SPRING_INJECT_PREFIX_DISTINCTION_NAME) String prefix) {
+    public ServiceLockTool(RedissonClient redisson, LockInfoHandle lockNames) {
         this.redisson = redisson;
-        this.prefix = prefix + ":";
+        this.lockNames = lockNames;
     }
 
     public RLock getLock(LockType type, String name, long id) {
-        String key = prefix + name + (name.endsWith(":") ? "" : ":") + id;
+        String key = lockNames.simpleGetLockName(name, Long.toString(id));
         return switch (type) {
             case Reentrant -> redisson.getLock(key);
             case Read -> redisson.getReadWriteLock(key).readLock();

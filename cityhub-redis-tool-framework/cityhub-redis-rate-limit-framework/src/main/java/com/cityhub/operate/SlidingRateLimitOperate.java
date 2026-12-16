@@ -5,7 +5,6 @@ import com.cityhub.redis.RedisKeyBuild;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
 import java.util.List;
@@ -16,7 +15,6 @@ import java.util.UUID;
  * @description: 为滑动窗口分配独立请求标识，避免同毫秒并发写入互相覆盖
  * @author:FengXiyan
  */
-@Component
 @RequiredArgsConstructor
 public class SlidingRateLimitOperate {
     private static final DefaultRedisScript<Long> SCRIPT = new DefaultRedisScript<>();
