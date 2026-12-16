@@ -33,6 +33,7 @@ import com.cityhub.operate.SeckillVoucherOperate;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.redis.RedisKeyManage;
+import com.cityhub.repeatexecutelimit.annotation.RepeatExecuteLimit;
 import com.cityhub.service.ISeckillVoucherService;
 import com.cityhub.service.IUserInfoService;
 import com.cityhub.service.IVoucherOrderRouterService;
@@ -172,6 +173,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
 
     @Override
+    @RepeatExecuteLimit(name = SECKILL_VOUCHER_ORDER, keys = "#message.uuid")
     @Transactional(rollbackFor = Exception.class)
     public boolean createVoucherOrderV2(MessageExtend<SeckillVoucherMessage> message) {
         SeckillVoucherMessage body = message.getMessageBody();

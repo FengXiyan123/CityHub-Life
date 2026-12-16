@@ -1,12 +1,12 @@
 package com.cityhub.operate;
 
+import com.cityhub.delay.DelayQueueContext;
 import com.cityhub.enums.SubscribeStatus;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
@@ -32,7 +32,7 @@ public class VoucherSubscribeOperate {
     }
 
     private final RedisCache redisCache;
-    private final StringRedisTemplate redis;
+    private final DelayQueueContext delayQueue;
 
     @Value("${seckill.subscription.retry-delay-ms:5000}")
     private long retryDelay;
@@ -40,7 +40,7 @@ public class VoucherSubscribeOperate {
     /** 同券只登记一次，持续失败时每个延迟周期至多触发一轮分配。 */
     public void retryLater(long voucherId) {
         if (redisCache.hasKey(createRedisKey(SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId))) {
-            redis.opsForZSet().addIfAbsent(retryKey(), Long.toString(voucherId),
+            delayQueue.sendIfAbsent(retryKey(), Long.toString(voucherId),
                     System.currentTimeMillis() + Math.max(500, retryDelay));
         }
     }

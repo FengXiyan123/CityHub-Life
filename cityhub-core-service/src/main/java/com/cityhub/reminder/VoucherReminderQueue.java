@@ -1,6 +1,7 @@
 package com.cityhub.reminder;
 
 import com.cityhub.constant.Constant;
+import com.cityhub.delay.ConsumerTask;
 import com.cityhub.delay.DelayQueueContext;
 import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.metrics.VoucherMetrics;
@@ -9,9 +10,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -26,17 +25,18 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class VoucherReminderQueue {
+public class VoucherReminderQueue implements ConsumerTask {
     private static final JsonMapper JSON = JsonMapper.builder().addModule(new JavaTimeModule()).build();
     private final DelayQueueContext queue;
     private final ConsumerDelayedVoucherReminder consumer;
-    private final RedissonClient redisson;
     private final VoucherMetrics metrics;
 
     @Value(Constant.SPRING_INJECT_PREFIX_DISTINCTION_NAME + "-" + Constant.DELAY_VOUCHER_REMINDER)
     private String topic;
     @Value("${seckill.reminder.ahead-seconds:120}")
     private long aheadSeconds;
+    @Value("${seckill.reminder.scan-ms:1000}")
+    private long scanMillis;
 
     public void schedule(Long id, LocalDateTime beginTime) {
         if (beginTime == null) {
@@ -74,35 +74,30 @@ public class VoucherReminderQueue {
         }
     }
 
-    @Scheduled(fixedDelayString = "${seckill.reminder.scan-ms:1000}",
-            initialDelayString = "${seckill.reminder.scan-ms:1000}")
-    public void consumeDue() {
-        var lock = redisson.getLock(topic + ":consumer");
-        if (!lock.tryLock()) {
-            return;
-        }
+    @Override
+    public String topic() {
+        return topic;
+    }
+
+    @Override
+    public long scanMillis() {
+        return scanMillis;
+    }
+
+    @Override
+    public void execute(String raw) {
         try {
-            for (String raw : queue.due(topic, 50)) {
-                Double due = queue.score(topic, raw);
-                if (due == null || due > System.currentTimeMillis()) {
-                    continue;
-                }
-                try {
-                    var message = JSON.readValue(raw, DelayedVoucherReminderMessage.class);
-                    if (message != null && message.voucherId() != null && message.beginTime() != null) {
-                        consumer.execute(message);
-                    }
-                } catch (JsonProcessingException ex) {
-                    metrics.count("reminder", "invalid");
-                } catch (RuntimeException ex) {
-                    metrics.count("reminder", "retry");
-                    log.warn("开抢提醒执行失败，稍后重试", ex);
-                    continue;
-                }
-                queue.acknowledge(topic, raw, due.longValue());
+            var message = JSON.readValue(raw, DelayedVoucherReminderMessage.class);
+            if (message == null || message.voucherId() == null || message.beginTime() == null) {
+                metrics.count("reminder", "invalid");
+                return;
             }
-        } finally {
-            lock.unlock();
+            consumer.execute(message);
+        } catch (JsonProcessingException ex) {
+            metrics.count("reminder", "invalid");
+        } catch (RuntimeException ex) {
+            metrics.count("reminder", "retry");
+            throw ex;
         }
     }
 }

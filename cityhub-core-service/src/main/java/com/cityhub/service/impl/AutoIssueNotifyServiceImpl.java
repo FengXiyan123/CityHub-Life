@@ -11,6 +11,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -56,9 +57,12 @@ public class AutoIssueNotifyServiceImpl implements IAutoIssueNotifyService {
         var inbox = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_AUTO_ISSUE_INBOX, userId);
         var dedup = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_REMINDER_NOTIFY_DEDUP_KEY, userId,
                 voucherId, beginTime);
+        // 任务重投可能晚于默认去重窗口。至少保留到本场开抢，避免重复提醒或刷新收件时间。
+        long now = System.currentTimeMillis();
+        long untilStart = beginTime.atZone(ZoneId.systemDefault()).toEpochSecond() - now / 1000 + 1;
         return Long.valueOf(1).equals(redisCache.execute(REMIND, List.of(inbox, dedup),
-                Long.toString(System.currentTimeMillis()), "start:" + voucherId + ":" + beginTime,
-                Long.toString(Math.max(1, dedupSeconds))));
+                Long.toString(now), "start:" + voucherId + ":" + beginTime,
+                Long.toString(Math.max(Math.max(1, dedupSeconds), untilStart))));
     }
 
     @Override
