@@ -2,14 +2,17 @@ package com.cityhub.kafka.producer;
 
 import com.cityhub.kafka.InvalidationMetrics;
 import com.cityhub.kafka.SeckillVoucherInvalidationMessage;
+import com.cityhub.mq.MessageExtend;
+import com.cityhub.mq.producer.AbstractProducerHandler;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
 
+import java.util.HashMap;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -18,7 +21,6 @@ import java.util.concurrent.TimeUnit;
 
 import static com.cityhub.constant.Constant.SECKILL_VOUCHER_CACHE_INVALIDATION_TOPIC;
 import static com.cityhub.constant.Constant.SPRING_INJECT_PREFIX_DISTINCTION_NAME;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * @program:CityHub-Life重构版
@@ -27,14 +29,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  */
 @Slf4j
 @Component
-public class SeckillVoucherInvalidationProducer implements AutoCloseable {
+public class SeckillVoucherInvalidationProducer extends AbstractProducerHandler<SeckillVoucherInvalidationMessage>
+        implements AutoCloseable {
     private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
-    private final KafkaTemplate<String, Object> kafka;
     private final InvalidationMetrics metrics;
     private final String topic;
     private final int maxRetries;
     private final long initialDelay;
     private final long maxDelay;
+    @Value("${cityhub.mq.invalidation.legacy:false}")
+    private boolean legacy;
     // 一条消息从首次提交到最终成功或死信结束只占一个名额，覆盖排队、在途和退避中的任务。
     private final Semaphore pending = new Semaphore(1024);
     private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(2, task -> {
@@ -48,10 +52,10 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
                                              @Value("${cache.invalidation.max-retries:3}") int maxRetries,
                                              @Value("${cache.invalidation.initial-backoff-ms:200}") long initialDelay,
                                              @Value("${cache.invalidation.max-backoff-ms:5000}") long maxDelay) {
+        super(kafka, Runnable::run);
         if (maxRetries < 0 || initialDelay <= 0 || maxDelay < initialDelay) {
             throw new IllegalArgumentException("缓存失效重试配置无效");
         }
-        this.kafka = kafka;
         this.metrics = metrics;
         this.topic = prefix + "-" + SECKILL_VOUCHER_CACHE_INVALIDATION_TOPIC;
         this.maxRetries = maxRetries;
@@ -67,47 +71,54 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
             AUDIT.error("INVALIDATION_OVERLOAD event={}", event);
             return;
         }
-        schedule(event, false, 0, initialDelay);
+        schedule(new MessageExtend<>(event.uuid(), id.toString(), System.currentTimeMillis(), event), false, 0);
     }
 
-    private void schedule(SeckillVoucherInvalidationMessage event, boolean deadLetter, long wait, long nextDelay) {
+    private void schedule(MessageExtend<SeckillVoucherInvalidationMessage> message, boolean deadLetter, long wait) {
         try {
-            scheduler.schedule(() -> send(event, deadLetter, nextDelay), wait, TimeUnit.MILLISECONDS);
+            scheduler.schedule(() -> {
+                var event = message.getMessageBody();
+                var headers = new HashMap<String, String>();
+                headers.put("retryCount", Integer.toString(event.retries()));
+                if (event.lastError() != null) {
+                    headers.put("lastError", event.lastError());
+                }
+                message.setHeaders(headers);
+                if (deadLetter) {
+                    sendToDlq(topic, message, "send_exhausted");
+                } else {
+                    sendRecord(topic, message);
+                }
+            }, wait, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ex) {
             pending.release();
             metrics.count("rejected");
-            AUDIT.error("INVALIDATION_SHUTDOWN event={}", event, ex);
+            AUDIT.error("INVALIDATION_SHUTDOWN uuid={}", message.getUuid(), ex);
         }
     }
 
-    private void send(SeckillVoucherInvalidationMessage event, boolean deadLetter, long delay) {
-        String target = deadLetter ? topic + SeckillVoucherInvalidationMessage.DLQ : topic;
-        var record = new ProducerRecord<String, Object>(target, event.voucherId().toString(), event);
-        record.headers().add("retryCount", Integer.toString(event.retries()).getBytes(UTF_8));
-        if (event.lastError() != null) {
-            record.headers().add("lastError", event.lastError().getBytes(UTF_8));
-        }
-        try {
-            kafka.send(record).whenComplete((result, error) -> {
-                if (error != null) {
-                    afterSendFailure(event, deadLetter, delay, error);
-                    return;
-                }
-                pending.release();
-                if (deadLetter) {
-                    metrics.count("send_dlq", "topic", topic);
-                    AUDIT.warn("DLQ_PUBLISH topic={} event={}", target, event);
-                } else {
-                    metrics.count("send_success", "topic", topic);
-                }
-            });
-        } catch (RuntimeException ex) {
-            afterSendFailure(event, deadLetter, delay, ex);
+    @Override
+    protected Object wireValue(MessageExtend<SeckillVoucherInvalidationMessage> message) {
+        return legacy ? message.getMessageBody() : message;
+    }
+
+    @Override
+    protected void afterSendSuccess(String target, MessageExtend<SeckillVoucherInvalidationMessage> message,
+                                    SendResult<String, Object> result) {
+        pending.release();
+        if (target.endsWith(SeckillVoucherInvalidationMessage.DLQ)) {
+            metrics.count("send_dlq", "topic", topic);
+            AUDIT.warn("DLQ_PUBLISH topic={} event={}", target, message.getMessageBody());
+        } else {
+            metrics.count("send_success", "topic", topic);
         }
     }
 
-    private void afterSendFailure(SeckillVoucherInvalidationMessage event, boolean deadLetter, long delay, Throwable error) {
-        if (deadLetter) {
+    @Override
+    protected void afterSendFailure(String target, MessageExtend<SeckillVoucherInvalidationMessage> original,
+                                    Throwable error) {
+        var event = original.getMessageBody();
+        if (target.endsWith(SeckillVoucherInvalidationMessage.DLQ)) {
             pending.release();
             metrics.count("send_dlq_failures", "topic", topic);
             AUDIT.error("DLQ_SEND_FAILED event={}", event, error);
@@ -121,13 +132,16 @@ public class SeckillVoucherInvalidationProducer implements AutoCloseable {
         boolean exhausted = event.retries() >= maxRetries;
         var next = new SeckillVoucherInvalidationMessage(event.uuid(), event.voucherId(), event.reason(),
                 exhausted ? event.retries() : event.retries() + 1, summary);
-        if (exhausted) {
-            schedule(next, true, 0, delay);
-        } else {
+        long delay = 0;
+        if (!exhausted) {
             metrics.count("send_retries", "topic", topic);
-            long nextDelay = delay > maxDelay / 2 ? maxDelay : delay * 2;
-            schedule(next, false, delay, nextDelay);
+            delay = initialDelay;
+            for (int i = 0; i < event.retries() && delay < maxDelay; i++) {
+                delay = delay > maxDelay / 2 ? maxDelay : delay * 2;
+            }
         }
+        schedule(new MessageExtend<>(original.getUuid(), original.getKey(), original.getProducerTime(), next),
+                exhausted, delay);
     }
 
     @Override

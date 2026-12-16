@@ -1,6 +1,8 @@
 package com.cityhub.config;
 
 import com.cityhub.lock.ServiceLockTool;
+import com.cityhub.lock.aspect.ServiceLockAspect;
+import com.cityhub.lock.factory.ServiceLockFactory;
 import com.cityhub.lockinfo.LockInfoHandle;
 import org.redisson.api.RedissonClient;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -18,7 +20,19 @@ import org.springframework.context.annotation.Bean;
 public class ServiceLockAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
-    ServiceLockTool serviceLockTool(RedissonClient client, LockInfoHandle names) {
-        return new ServiceLockTool(client, names);
+    ServiceLockFactory serviceLockFactory(RedissonClient client) {
+        return new ServiceLockFactory(client);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    ServiceLockTool serviceLockTool(ServiceLockFactory factory, LockInfoHandle names) {
+        return new ServiceLockTool(factory, names);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    ServiceLockAspect serviceLockAspect(LockInfoHandle names, ServiceLockFactory factory, ServiceLockTool locks) {
+        return new ServiceLockAspect(names, factory, locks);
     }
 }

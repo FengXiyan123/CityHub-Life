@@ -6,7 +6,7 @@ import com.cityhub.dto.Result;
 import com.cityhub.entity.UserInfo;
 import com.cityhub.enums.BaseCode;
 import com.cityhub.lock.LockType;
-import com.cityhub.lock.ServiceLockTool;
+import com.cityhub.lock.annotation.ServiceLock;
 import com.cityhub.mapper.UserInfoMapper;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyManage;
@@ -31,28 +31,22 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 @Service
 @RequiredArgsConstructor
 public class UserInfoServiceImpl extends ServiceImpl<UserInfoMapper, UserInfo> implements IUserInfoService {
-    private final ServiceLockTool locks;
     private final RedisCache cache;
     private final StringRedisTemplate redis;
     
     @Override
+    @ServiceLock(lockType = LockType.Read, name = UPDATE_USER_INFO_LOCK, keys = "#userId")
     public UserInfo getByUserId(Long userId) {
-        var lock = locks.getLock(LockType.Read, UPDATE_USER_INFO_LOCK, userId);
-        locks.acquire(lock);
-        try {
-            return lambdaQuery().eq(UserInfo::getUserId, userId).one();
-        } finally {
-            lock.unlock();
-        }
+        return lambdaQuery().eq(UserInfo::getUserId, userId).one();
     }
     
     @Override
+    @ServiceLock(lockType = LockType.Write, name = UPDATE_USER_INFO_LOCK, keys = "#userId ?: 0")
     @Transactional(rollbackFor = Exception.class)
     public Result<Void> updateUserLevel(Long userId, Integer newLevel) {
         if (userId == null || userId <= 0 || newLevel == null || newLevel < 0 || newLevel > 9) {
             return Result.fail("用户 ID 或会员等级无效");
         }
-        locks.lockForTransaction(locks.getLock(LockType.Write, UPDATE_USER_INFO_LOCK, userId));
         UserInfo previous = lambdaQuery().eq(UserInfo::getUserId, userId).one();
         if (previous == null) {
             return Result.fail(BaseCode.USER_NOT_EXIST);
@@ -71,16 +65,11 @@ public class UserInfoServiceImpl extends ServiceImpl<UserInfoMapper, UserInfo> i
     }
 
     @Override
+    @ServiceLock(lockType = LockType.Read, name = UPDATE_USER_INFO_LOCK, keys = "#userId")
     public void refreshLevelMembership(Long userId) {
-        var lock = locks.getLock(LockType.Read, UPDATE_USER_INFO_LOCK, userId);
-        locks.acquire(lock);
-        try {
-            UserInfo info = lambdaQuery().eq(UserInfo::getUserId, userId).one();
-            if (info != null) {
-                maintainLevelSetMembership(userId, null, info.getLevel());
-            }
-        } finally {
-            lock.unlock();
+        UserInfo info = lambdaQuery().eq(UserInfo::getUserId, userId).one();
+        if (info != null) {
+            maintainLevelSetMembership(userId, null, info.getLevel());
         }
     }
 

@@ -5,9 +5,10 @@ import com.cityhub.kafka.InvalidationMetrics;
 import com.cityhub.kafka.SeckillVoucherInvalidationMessage;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
-import lombok.RequiredArgsConstructor;
+import com.cityhub.mq.MessageExtend;
+import com.cityhub.mq.consumer.AbstractConsumerHandler;
 import lombok.extern.slf4j.Slf4j;
-import org.redisson.api.RLock;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
@@ -23,50 +24,56 @@ import static com.cityhub.kafka.SeckillVoucherInvalidationMessage.TOPIC;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
-public class SeckillVoucherInvalidationConsumer {
+public class SeckillVoucherInvalidationConsumer extends AbstractConsumerHandler<SeckillVoucherInvalidationMessage> {
     private final ServiceLockTool serviceLockTool;
     private final SeckillVoucherCacheInvalidationPublisher publisher;
     private final InvalidationMetrics metrics;
 
-    @KafkaListener(topics = TOPIC, groupId = TOPIC + "-${random.uuid}",
-            properties = "enable.auto.commit=false")
-    public void onMessage(String raw, Acknowledgment acknowledgment) {
-        consumeRaw(raw);
-        acknowledgment.acknowledge();
+    public SeckillVoucherInvalidationConsumer(ServiceLockTool serviceLockTool,
+            SeckillVoucherCacheInvalidationPublisher publisher, InvalidationMetrics metrics) {
+        super(SeckillVoucherInvalidationMessage.class);
+        this.serviceLockTool = serviceLockTool;
+        this.publisher = publisher;
+        this.metrics = metrics;
     }
 
-    private void consumeRaw(String raw) {
-        var message = SeckillVoucherInvalidationMessage.parse(raw);
-        if (message == null) {
+    @KafkaListener(topics = TOPIC, groupId = TOPIC + "-${random.uuid}",
+            properties = "enable.auto.commit=false")
+    public void onMessage(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
+        consumeRaw(record, acknowledgment);
+    }
+
+    @Override
+    protected boolean beforeConsume(MessageExtend<SeckillVoucherInvalidationMessage> envelope) {
+        var message = envelope.getMessageBody();
+        if (message == null || message.voucherId() == null || message.voucherId() <= 0) {
             metrics.count("invalid_payload");
-            log.warn("忽略无效的秒杀券失效广播");
-            return;
+            throw new IllegalArgumentException("无效的秒杀券失效广播");
         }
-        try {
-            RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, message.voucherId());
-            serviceLockTool.acquire(lock);
-            try {
-                // 共享缓存已由写入节点更新。迟到的创建、补库存广播不能再次删除可售库存。
-                if ("create".equals(message.reason()) || "stock".equals(message.reason())) {
-                    publisher.invalidateLocal(message.voucherId());
-                } else {
-                    RLock stock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK,
-                            message.voucherId());
-                    serviceLockTool.acquire(stock);
-                    try {
-                        publisher.delCache(message.voucherId());
-                    } finally {
-                        stock.unlock();
-                    }
-                }
-            } finally {
-                lock.unlock();
+        return true;
+    }
+
+    @Override
+    protected boolean doConsume(MessageExtend<SeckillVoucherInvalidationMessage> envelope) {
+        var message = envelope.getMessageBody();
+        long voucherId = message.voucherId();
+        return serviceLockTool.execute(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, voucherId, () -> {
+            // 迟到的创建、补库存广播不能删除写入节点已同步的可售库存。
+            if ("create".equals(message.reason()) || "stock".equals(message.reason())) {
+                publisher.invalidateLocal(voucherId);
+                return true;
             }
-        } catch (RuntimeException ex) {
-            metrics.count("consume_failures", "error", ex.getClass().getSimpleName());
-            log.error("失效广播消费失败 uuid={} voucherId={}", message.uuid(), message.voucherId(), ex);
-            throw ex;
-        }
+            return serviceLockTool.execute(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId, () -> {
+                publisher.delCache(voucherId);
+                return true;
+            });
+        });
+    }
+
+    @Override
+    protected boolean afterConsumeFailure(MessageExtend<SeckillVoucherInvalidationMessage> message, RuntimeException ex) {
+        metrics.count("consume_failures", "error", ex.getClass().getSimpleName());
+        log.error("失效广播消费失败 uuid={} voucherId={}", message.getUuid(), message.getMessageBody().voucherId(), ex);
+        return false;
     }
 }

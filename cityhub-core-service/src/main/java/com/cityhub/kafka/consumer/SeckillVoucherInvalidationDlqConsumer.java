@@ -2,7 +2,9 @@ package com.cityhub.kafka.consumer;
 
 import com.cityhub.kafka.InvalidationMetrics;
 import com.cityhub.kafka.SeckillVoucherInvalidationMessage;
-import lombok.RequiredArgsConstructor;
+import com.cityhub.mq.MessageExtend;
+import com.cityhub.mq.consumer.AbstractConsumerHandler;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -18,22 +20,32 @@ import static com.cityhub.kafka.SeckillVoucherInvalidationMessage.TOPIC;
  * @author:FengXiyan
  */
 @Component
-@RequiredArgsConstructor
-public class SeckillVoucherInvalidationDlqConsumer {
+public class SeckillVoucherInvalidationDlqConsumer extends AbstractConsumerHandler<SeckillVoucherInvalidationMessage> {
     private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
     private final InvalidationMetrics metrics;
 
+    public SeckillVoucherInvalidationDlqConsumer(InvalidationMetrics metrics) {
+        super(SeckillVoucherInvalidationMessage.class);
+        this.metrics = metrics;
+    }
+
     @KafkaListener(topics = TOPIC + DLQ, groupId = TOPIC + "-audit",
             properties = {"auto.offset.reset=earliest", "enable.auto.commit=false"})
-    public void onMessage(String raw, Acknowledgment acknowledgment) {
-        var message = SeckillVoucherInvalidationMessage.parse(raw);
-        if (message == null) {
+    public void onMessage(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
+        try {
+            consume(convert(record));
+        } catch (IllegalArgumentException ex) {
             metrics.count("dlq_replay_skipped", "reason", "invalid_payload");
-            AUDIT.warn("忽略无效的秒杀券失效死信");
-        } else {
-            metrics.count("dlq", "reason", "send_exhausted");
-            AUDIT.error("SECKILL_INVALIDATION_DLQ event={}", message);
+            AUDIT.warn("无法解析失效死信 partition={} offset={}", record.partition(), record.offset());
         }
         acknowledgment.acknowledge();
+    }
+
+    @Override
+    protected boolean doConsume(MessageExtend<SeckillVoucherInvalidationMessage> message) {
+        String origin = message.getHeaders().get("originalRecord");
+        metrics.count("dlq", "reason", origin == null ? "send_exhausted" : "consume_exhausted");
+        AUDIT.error("SECKILL_INVALIDATION_DLQ origin={} event={}", origin, message.getMessageBody());
+        return true;
     }
 }

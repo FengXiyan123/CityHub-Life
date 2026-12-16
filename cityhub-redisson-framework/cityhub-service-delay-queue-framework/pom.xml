@@ -15,6 +15,10 @@
 
     <dependencies>
         <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.cityhub</groupId>
             <artifactId>cityhub-redisson-common-framework</artifactId>
             <version>${revision}</version>

@@ -6,5 +6,5 @@ package com.cityhub.lock;
  * @author:FengXiyan
  */
 public enum LockType {
-    Reentrant, Read, Write
+    Reentrant, Fair, Read, Write
 }
