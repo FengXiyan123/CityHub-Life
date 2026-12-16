@@ -3,15 +3,17 @@ package com.cityhub.utils;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.cityhub.dto.UserDTO;
+import com.cityhub.redis.RedisCache;
+import com.cityhub.redis.RedisKeyBuild;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import static com.cityhub.utils.RedisConstants.LOGIN_USER_KEY;
+import static com.cityhub.redis.RedisKeyManage.LOGIN_USER_KEY;
 import static com.cityhub.utils.RedisConstants.LOGIN_USER_TTL;
 
 /**
@@ -19,13 +21,9 @@ import static com.cityhub.utils.RedisConstants.LOGIN_USER_TTL;
  * @description: token过滤器
  * @author:FengXiyan
  **/
+@RequiredArgsConstructor
 public class RefreshTokenInterceptor implements HandlerInterceptor {
-
-    private StringRedisTemplate stringRedisTemplate;
-
-    public RefreshTokenInterceptor(StringRedisTemplate stringRedisTemplate) {
-        this.stringRedisTemplate = stringRedisTemplate;
-    }
+    private final RedisCache redisCache;
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
@@ -35,8 +33,8 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
             return true;
         }
         // 2.基于TOKEN获取redis中的用户
-        String key  = LOGIN_USER_KEY + token;
-        Map<Object, Object> userMap = stringRedisTemplate.opsForHash().entries(key);
+        RedisKeyBuild key = RedisKeyBuild.createRedisKey(LOGIN_USER_KEY, token);
+        Map<String, String> userMap = redisCache.hashEntries(key);
         // 3.判断用户是否存在
         if (userMap.isEmpty()) {
             return true;
@@ -46,7 +44,7 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
         // 6.存在，保存用户信息到 ThreadLocal
         UserHolder.saveUser(userDTO);
         // 7.刷新token有效期（按秒设置，避免 Redisson pExpire 递归问题）
-        stringRedisTemplate.expire(
+        redisCache.expire(
                 key,
                 TimeUnit.SECONDS.convert(LOGIN_USER_TTL, TimeUnit.MINUTES),
                 TimeUnit.SECONDS

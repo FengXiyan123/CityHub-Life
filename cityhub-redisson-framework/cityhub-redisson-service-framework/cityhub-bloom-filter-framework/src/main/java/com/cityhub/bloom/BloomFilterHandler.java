@@ -31,7 +31,7 @@ public final class BloomFilterHandler {
         warmup(nextPage, Long::longValue, Long::longValue);
     }
 
-    public <T> void warmup(LongFunction<List<T>> nextPage, ToLongFunction<T> cursor, ToLongFunction<T> id) {
+    public synchronized <T> void warmup(LongFunction<List<T>> nextPage, ToLongFunction<T> cursor, ToLongFunction<T> id) {
         ready = false;
         filter.tryInit(capacity, probability);
         long last = 0;
@@ -40,8 +40,12 @@ public final class BloomFilterHandler {
             if (ids.isEmpty()) {
                 break;
             }
+            long next = cursor.applyAsLong(ids.get(ids.size() - 1));
+            if (next <= last) {
+                throw new IllegalStateException("布隆过滤器预热游标未前进：" + last);
+            }
             filter.add(ids.stream().map(row -> Long.toString(id.applyAsLong(row))).toList());
-            last = cursor.applyAsLong(ids.get(ids.size() - 1));
+            last = next;
         }
         filter.add(LOADED);
         ready = true;

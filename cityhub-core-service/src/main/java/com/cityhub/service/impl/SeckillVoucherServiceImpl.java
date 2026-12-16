@@ -20,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.BeanUtils;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,7 +47,6 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final ServiceLockTool serviceLockTool;
     private final VoucherMapper voucherMapper;
-    private final StringRedisTemplate stringRedisTemplate;
     
     @Override
     public SeckillVoucherFullModel queryByVoucherId(Long voucherId) {
@@ -170,7 +168,7 @@ public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper,
             }
             // 库存失效时可能仍有排队中的抢购，不能把这些额度重新发放。
             RedisKeyBuild pending = RedisKeyBuild.createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, voucherId);
-            Long reserved = stringRedisTemplate.opsForZSet().zCard(redisCache.fullKey(pending));
+            long reserved = redisCache.sizeForZSet(pending);
             long available = Math.max(0L, sale.getStock() - reserved);
             long seconds = Math.max(1L, Duration.between(LocalDateTime.now(), sale.getEndTime()).getSeconds());
             redisCache.setIfAbsent(stockKey, Long.toString(available), seconds, TimeUnit.SECONDS);

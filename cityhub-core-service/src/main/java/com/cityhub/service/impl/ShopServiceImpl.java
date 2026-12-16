@@ -1,6 +1,5 @@
 package com.cityhub.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.bloom.BloomFilterHandlerFactory;
@@ -16,6 +15,7 @@ import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.redis.RedisKeyManage;
 import com.cityhub.service.IShopService;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RLock;
 import org.springframework.data.geo.Distance;
@@ -23,7 +23,6 @@ import org.springframework.data.geo.GeoResult;
 import org.springframework.data.geo.GeoResults;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,7 +43,6 @@ import static com.cityhub.constant.Constant.BLOOM_FILTER_HANDLER_SHOP;
 import static com.cityhub.utils.RedisConstants.CACHE_NULL_TTL;
 import static com.cityhub.utils.RedisConstants.CACHE_SHOP_TTL;
 import static com.cityhub.utils.RedisConstants.LOCK_SHOP_KEY;
-import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
 import static com.cityhub.utils.SystemConstants.DEFAULT_PAGE_SIZE;
 import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 
@@ -57,10 +55,10 @@ import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 @Service
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
     private static final Distance NEARBY_RADIUS = new Distance(5000);
+    private final SnowflakeIdGenerator idGenerator;
     private final RedisCache redisCache;
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
     private final ServiceLockTool serviceLockTool;
-    private final StringRedisTemplate redis;
     private final ShopGeoInitializer geoIndex;
     private final ShopTypeMapper shopTypes;
 
@@ -68,7 +66,7 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     @Transactional
     public Result<Long> saveShop(final Shop shop) {
         validateShop(shop, true);
-        shop.setId(IdWorker.getId()).setCreateTime(null).setUpdateTime(null);
+        shop.setId(idGenerator.nextId()).setCreateTime(null).setUpdateTime(null);
         if (shop.getSold() == null) shop.setSold(0);
         if (shop.getComments() == null) shop.setComments(0);
         if (shop.getScore() == null) shop.setScore(0);
@@ -222,13 +220,13 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
 
         long end = (long) current * DEFAULT_PAGE_SIZE;
         long from = end - DEFAULT_PAGE_SIZE;
-        String key = SHOP_GEO_KEY + typeId;
+        RedisKeyBuild key = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO_KEY, typeId);
         GeoReference<String> center = GeoReference.fromCoordinate(x, y);
         GeoSearchCommandArgs args = GeoSearchCommandArgs.newGeoSearchArgs()
                 .includeDistance().sortAscending().limit(end + 1);
-        GeoResults<GeoLocation<String>> results = redis.opsForGeo().search(key, center, NEARBY_RADIUS, args);
+        GeoResults<GeoLocation<String>> results = redisCache.geoSearch(key, center, NEARBY_RADIUS, args);
         if ((results == null || results.getContent().isEmpty()) && geoIndex.restoreIfMissing(typeId)) {
-            results = redis.opsForGeo().search(key, center, NEARBY_RADIUS, args);
+            results = redisCache.geoSearch(key, center, NEARBY_RADIUS, args);
         }
         if (results == null || results.getContent().size() <= from) {
             return Result.ok(List.of());
@@ -237,7 +235,7 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         // 多取一条判断分页边界。同距商铺跨页时，避免 Redis COUNT 截断后无法按 ID 稳定排序。
         List<GeoResult<GeoLocation<String>>> hits = results.getContent();
         if (hits.size() > end && hits.get((int) end - 1).getDistance().equals(hits.get((int) end).getDistance())) {
-            results = redis.opsForGeo().search(key, center, NEARBY_RADIUS,
+            results = redisCache.geoSearch(key, center, NEARBY_RADIUS,
                     GeoSearchCommandArgs.newGeoSearchArgs().includeDistance().sortAscending());
             hits = results == null ? List.of() : results.getContent();
         }

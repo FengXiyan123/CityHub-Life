@@ -1,6 +1,5 @@
 package com.cityhub.cache;
 
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.cityhub.entity.RollbackFailureLog;
 import com.cityhub.entity.VoucherOrder;
 import com.cityhub.enums.BusinessType;
@@ -20,11 +19,11 @@ import com.cityhub.operate.ShopBuyerCountOperate;
 import com.cityhub.operate.VoucherSubscribeOperate;
 import com.cityhub.redis.RedisCache;
 import com.cityhub.redis.RedisKeyBuild;
-import com.cityhub.redis.RedisKeyManage;
 import com.cityhub.service.IAutoIssueNotifyService;
 import com.cityhub.service.IRollbackAlertService;
 import com.cityhub.service.IRollbackFailureLogService;
 import com.cityhub.service.IVoucherReconcileLogService;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -33,7 +32,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
@@ -78,8 +76,8 @@ public class RedisVoucherData {
             end
             return redis.call('DEL', KEYS[4])
             """, Long.class);
+    private final SnowflakeIdGenerator idGenerator;
     private final RedisCache redisCache;
-    private final StringRedisTemplate redis;
     private final ServiceLockTool serviceLockTool;
     private final VoucherOrderMapper orderMapper;
     private final SeckillVoucherRollBackOperate rollback;
@@ -106,12 +104,8 @@ public class RedisVoucherData {
                 body.userId());
     }
 
-    private String key(RedisKeyManage type, long voucherId) {
-        return redisCache.fullKey(createRedisKey(type, voucherId));
-    }
-
     public RedisTraceLogModel trace(long voucherId, String traceId) {
-        String raw = redis.<String, String>opsForHash().get(key(SECKILL_TRACE_LOG_TAG_KEY, voucherId), traceId);
+        String raw = redisCache.getForHash(createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, voucherId), traceId);
         if (raw == null) {
             throw new IllegalStateException("预扣流水不存在：" + traceId);
         }
@@ -126,7 +120,7 @@ public class RedisVoucherData {
     public boolean isPending(MessageExtend<SeckillVoucherMessage> message) {
         var body = message.getMessageBody();
         String traceId = body.traceId().toString();
-        if (redis.opsForZSet().score(key(SECKILL_PENDING_TAG_KEY, body.voucherId()), traceId) == null) {
+        if (redisCache.scoreForZSet(createRedisKey(SECKILL_PENDING_TAG_KEY, body.voucherId()), traceId) == null) {
             return false;
         }
         var original = trace(body.voucherId(), traceId);
@@ -153,7 +147,7 @@ public class RedisVoucherData {
                     createRedisKey(SECKILL_STOCK_TAG_KEY, body.voucherId())), body.traceId().toString());
             return;
         }
-        redis.opsForZSet().remove(key(SECKILL_PENDING_TAG_KEY, body.voucherId()), body.traceId().toString());
+        redisCache.removeForZSet(createRedisKey(SECKILL_PENDING_TAG_KEY, body.voucherId()), body.traceId().toString());
     }
 
     /** 已取消的订单有自己的恢复流水。旧消息只需清理悬挂标记，不再扣库存或重复记账。 */
@@ -237,7 +231,7 @@ public class RedisVoucherData {
             return;
         }
         var removeUser = existing == null ? SeckillVoucherOrderOperate.YES : SeckillVoucherOrderOperate.NO;
-        long restoreTraceId = IdWorker.getId();
+        long restoreTraceId = idGenerator.nextId();
         if (!rollbackRedisVoucherData(body, removeUser, restoreTraceId)) {
             throw new IllegalStateException("秒杀预扣补偿未完成，保留待处理流水：" + body.traceId());
         }
@@ -292,7 +286,7 @@ public class RedisVoucherData {
         }
         count("seckill_rollback_retry_give_up");
         count("seckill_rollback_failure");
-        var failure = new RollbackFailureLog().setId(IdWorker.getId()).setVoucherId(voucherId)
+        var failure = new RollbackFailureLog().setId(idGenerator.nextId()).setVoucherId(voucherId)
                 .setUserId(body.userId()).setOrderId(body.orderId()).setTraceId(restoreTraceId)
                 .setSource("redis_voucher_data").setResultCode(code).setRetryAttempts(attempts)
                 .setDetail("预扣回滚失败，原 traceId=" + body.traceId()).setCreateTime(LocalDateTime.now());

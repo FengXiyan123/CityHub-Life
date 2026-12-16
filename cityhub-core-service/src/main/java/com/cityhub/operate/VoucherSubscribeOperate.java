@@ -39,8 +39,7 @@ public class VoucherSubscribeOperate {
 
     /** 同券只登记一次，持续失败时每个延迟周期至多触发一轮分配。 */
     public void retryLater(long voucherId) {
-        String queue = redisCache.fullKey(createRedisKey(SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId));
-        if (Boolean.TRUE.equals(redis.hasKey(queue))) {
+        if (redisCache.hasKey(createRedisKey(SECKILL_SUBSCRIBE_ZSET_TAG_KEY, voucherId))) {
             redis.opsForZSet().addIfAbsent(retryKey(), Long.toString(voucherId),
                     System.currentTimeMillis() + Math.max(500, retryDelay));
         }
@@ -63,8 +62,8 @@ public class VoucherSubscribeOperate {
     }
 
     public int status(long voucherId, long userId) {
-        String key = redisCache.fullKey(createRedisKey(SECKILL_SUBSCRIBE_STATUS_TAG_KEY, voucherId));
-        String value = redis.<String, String>opsForHash().get(key, Long.toString(userId));
+        RedisKeyBuild key = createRedisKey(SECKILL_SUBSCRIBE_STATUS_TAG_KEY, voucherId);
+        String value = redisCache.getForHash(key, Long.toString(userId));
         return value == null ? SubscribeStatus.UNSUBSCRIBED.getCode() : Integer.parseInt(value);
     }
 

@@ -1,6 +1,5 @@
 package com.cityhub.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.cache.RedisVoucherData;
@@ -40,6 +39,7 @@ import com.cityhub.service.IVoucherOrderRouterService;
 import com.cityhub.service.IVoucherOrderService;
 import com.cityhub.service.IVoucherReconcileLogService;
 import com.cityhub.task.VoucherAllocationTask.StockReleased;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import com.cityhub.utils.UserHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -74,6 +74,7 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 @Service
 @RequiredArgsConstructor
 public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
+    private final SnowflakeIdGenerator idGenerator;
     private final ISeckillVoucherService seckillVoucherService;
     private final IUserInfoService userInfoService;
     private final SeckillVoucherMapper seckillVoucherMapper;
@@ -104,8 +105,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private long reserveAndSend(SeckillVoucherFullModel sale, Long userId, Long queueScore) {
         Long voucherId = sale.getVoucherId();
         // 订单号用于客户端轮询，traceId 关联两端流水，UUID 标识同一次消息投递。
-        long orderId = IdWorker.getId();
-        long traceId = IdWorker.getId();
+        long orderId = idGenerator.nextId();
+        long traceId = idGenerator.nextId();
         String uuid = UUID.randomUUID().toString();
         long producedAt = System.currentTimeMillis();
         ZoneId zone = ZoneId.systemDefault();
@@ -184,9 +185,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
         if (body.autoIssue()) {
             // 消费和退订在同一把用户券锁内执行。已退订的旧消息交给现有补偿链路。
-            String queue = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY,
-                    body.voucherId()));
-            Double score = redis.opsForZSet().score(queue, body.userId().toString());
+            RedisKeyBuild queue = createRedisKey(RedisKeyManage.SECKILL_SUBSCRIBE_ZSET_TAG_KEY, body.voucherId());
+            Double score = redisCache.scoreForZSet(queue, body.userId().toString());
             var trace = redisVoucherData.trace(body.voucherId(), body.traceId().toString());
             if (score == null || !Long.toString(score.longValue()).equals(trace.getQueueScore())) {
                 throw new CityHubFrameException(BaseCode.VOUCHER_SUBSCRIPTION_CHANGED);
@@ -200,7 +200,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         VoucherOrder order = new VoucherOrder().setId(body.orderId()).setUserId(body.userId())
                 .setReconciliationStatus(ReconciliationStatus.PENDING.getCode())
                 .setVoucherId(body.voucherId()).setStatus(OrderStatus.NORMAL.getCode()).setCreateTime(now);
-        VoucherOrderRouter route = new VoucherOrderRouter().setId(IdWorker.getId()).setOrderId(order.getId())
+        VoucherOrderRouter route = new VoucherOrderRouter().setId(idGenerator.nextId()).setOrderId(order.getId())
                 .setUserId(order.getUserId()).setVoucherId(order.getVoucherId()).setCreateTime(now).setUpdateTime(now);
         if (!save(order) || !voucherOrderRouterService.save(route)) {
             throw new CityHubFrameException("保存订单或路由失败");
@@ -264,7 +264,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         if (order == null) {
             throw new CityHubFrameException(BaseCode.SECKILL_VOUCHER_ORDER_NOT_EXIST);
         }
-        long traceId = IdWorker.getId();
+        long traceId = idGenerator.nextId();
         RLock stockLock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, voucherId);
         serviceLockTool.lockForTransaction(stockLock);
         var sale = seckillVoucherMapper.findByVoucherId(voucherId);

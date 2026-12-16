@@ -7,6 +7,8 @@ import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.ShopMapper;
 import com.cityhub.mapper.ShopTypeMapper;
+import com.cityhub.redis.RedisCache;
+import com.cityhub.redis.RedisKeyBuild;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -14,13 +16,12 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.UUID;
 
-import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
+import static com.cityhub.redis.RedisKeyManage.SHOP_GEO_KEY;
 
 /**
  * @program:CityHub-Life重构版
@@ -33,7 +34,7 @@ import static com.cityhub.utils.RedisConstants.SHOP_GEO_KEY;
 public class ShopGeoInitializer implements ApplicationRunner {
     private final ShopTypeMapper types;
     private final ShopMapper shops;
-    private final StringRedisTemplate redis;
+    private final RedisCache redis;
     private final ServiceLockTool locks;
 
     @Override
@@ -48,7 +49,7 @@ public class ShopGeoInitializer implements ApplicationRunner {
     }
 
     public boolean restoreIfMissing(long typeId) {
-        if (Boolean.TRUE.equals(redis.hasKey(SHOP_GEO_KEY + typeId))) {
+        if (redis.hasKey(createRedisKey(SHOP_GEO_KEY, typeId))) {
             return false;
         }
         return rebuild(typeId, true);
@@ -63,32 +64,32 @@ public class ShopGeoInitializer implements ApplicationRunner {
     }
 
     private void changeLocation(long typeId, Shop shop, boolean remove) {
-        String key = SHOP_GEO_KEY + typeId;
+        RedisKeyBuild key = createRedisKey(SHOP_GEO_KEY, typeId);
         RLock lock = locks.getLock(LockType.Reentrant, "lock:shop:geo", typeId);
         locks.acquire(lock);
         try {
             if (remove) {
-                redis.opsForGeo().remove(key, shop.getId().toString());
-            } else if (!Boolean.TRUE.equals(redis.hasKey(key))) {
+                redis.geoRemove(key, shop.getId().toString());
+            } else if (!redis.hasKey(key)) {
                 // 整个分类被淘汰时只写一家会让其他商铺一直查不到。
                 rebuild(typeId, true);
             } else {
-                redis.opsForGeo().add(key, new Point(shop.getX(), shop.getY()), shop.getId().toString());
+                redis.geoAdd(key, new Point(shop.getX(), shop.getY()), shop.getId().toString());
             }
         } catch (RuntimeException ex) {
             log.error("商铺已提交，清理待重建的 GEO 索引 typeId={}", typeId, ex);
-            redis.delete(key);
+            redis.del(key);
         } finally {
             lock.unlock();
         }
     }
 
     private boolean rebuild(long typeId, boolean onlyIfMissing) {
-        String key = SHOP_GEO_KEY + typeId;
+        RedisKeyBuild key = createRedisKey(SHOP_GEO_KEY, typeId);
         RLock lock = locks.getLock(LockType.Reentrant, "lock:shop:geo", typeId);
         locks.acquire(lock);
         try {
-            if (onlyIfMissing && Boolean.TRUE.equals(redis.hasKey(key))) {
+            if (onlyIfMissing && redis.hasKey(key)) {
                 return true;
             }
             List<GeoLocation<String>> locations = shops.selectList(Wrappers.<Shop>lambdaQuery()
@@ -96,20 +97,8 @@ public class ShopGeoInitializer implements ApplicationRunner {
                     .stream().filter(shop -> validCoordinates(shop.getX(), shop.getY()))
                     .map(shop -> new GeoLocation<>(shop.getId().toString(), new Point(shop.getX(), shop.getY())))
                     .toList();
-            if (locations.isEmpty()) {
-                redis.delete(key);
-                return false;
-            }
-
-            // 先写同槽临时键再原子替换，清除已迁出或删除的商铺，读请求不会看到半成品。
-            String staging = "{" + key + "}:rebuild:" + UUID.randomUUID();
-            try {
-                redis.opsForGeo().add(staging, locations);
-                redis.rename(staging, key);
-            } finally {
-                redis.delete(staging);
-            }
-            return true;
+            redis.geoReplace(key, locations);
+            return !locations.isEmpty();
         } finally {
             lock.unlock();
         }

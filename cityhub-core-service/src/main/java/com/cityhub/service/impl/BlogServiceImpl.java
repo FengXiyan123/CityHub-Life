@@ -1,7 +1,6 @@
 package com.cityhub.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.dto.Result;
@@ -14,15 +13,17 @@ import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.lock.LockType;
 import com.cityhub.lock.ServiceLockTool;
 import com.cityhub.mapper.BlogMapper;
+import com.cityhub.redis.RedisCache;
+import com.cityhub.redis.RedisKeyBuild;
 import com.cityhub.service.BlogImageService;
 import com.cityhub.service.IBlogService;
 import com.cityhub.service.IFollowService;
 import com.cityhub.service.IShopService;
 import com.cityhub.service.IUserService;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import com.cityhub.utils.UserHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -36,9 +37,10 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import static com.cityhub.utils.RedisConstants.BLOG_LIKED_KEY;
-import static com.cityhub.utils.RedisConstants.BLOG_LIKE_BASE_KEY;
-import static com.cityhub.utils.RedisConstants.FEED_KEY;
+import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
+import static com.cityhub.redis.RedisKeyManage.BLOG_LIKED_KEY;
+import static com.cityhub.redis.RedisKeyManage.BLOG_LIKE_BASE_KEY;
+import static com.cityhub.redis.RedisKeyManage.FEED_KEY;
 import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 
 /**
@@ -51,11 +53,12 @@ import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 @RequiredArgsConstructor
 public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IBlogService {
     private static final int FEED_PAGE_SIZE = 2;
+    private final SnowflakeIdGenerator idGenerator;
     private final IFollowService followService;
     private final IUserService userService;
     private final IShopService shopService;
     private final BlogImageService images;
-    private final StringRedisTemplate redis;
+    private final RedisCache redis;
     private final ServiceLockTool locks;
 
     @Override
@@ -77,7 +80,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         images.checkForPublish(userId, blog.getImages());
 
         // 只采纳可编辑字段，作者、主键、点赞和评论计数由服务端决定。
-        Blog note = new Blog().setId(IdWorker.getId()).setUserId(userId).setShopId(blog.getShopId())
+        Blog note = new Blog().setId(idGenerator.nextId()).setUserId(userId).setShopId(blog.getShopId())
                 .setTitle(blog.getTitle().strip()).setContent(blog.getContent().strip())
                 .setImages(blog.getImages()).setLiked(0).setComments(0);
         if (!save(note)) {
@@ -92,7 +95,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
                 long publishedAt = System.currentTimeMillis();
                 for (Follow fan : fans) {
                     try {
-                        redis.opsForZSet().add(FEED_KEY + fan.getUserId(), note.getId().toString(), publishedAt);
+                        redis.addForZSet(createRedisKey(FEED_KEY, fan.getUserId()), note.getId().toString(), publishedAt);
                     } catch (RuntimeException ex) {
                         log.error("关注动态投递失败 blogId={} userId={}", note.getId(), fan.getUserId(), ex);
                     }
@@ -140,24 +143,23 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
             return;
         }
         Map<Long, User> authors = queryUsers(records.stream().map(Blog::getUserId).distinct().toList());
-        for (Blog blog : records) {
+        UserDTO viewer = UserHolder.getUser();
+        List<Boolean> liked = viewer == null ? List.of() : redis.membershipForZSets(
+                records.stream().map(blog -> createRedisKey(BLOG_LIKED_KEY, blog.getId())).toList(),
+                viewer.getId().toString());
+        for (int i = 0; i < records.size(); i++) {
+            Blog blog = records.get(i);
             User author = authors.get(blog.getUserId());
             if (author != null) {
                 blog.setName(author.getNickName()).setIcon(author.getIcon());
             }
-            isBlogLiked(blog);
+            blog.setIsLike(viewer != null && liked.get(i));
         }
     }
 
     private Map<Long, User> queryUsers(List<Long> ids) {
         return userService.lambdaQuery().select(User::getId, User::getNickName, User::getIcon)
                 .in(User::getId, ids).list().stream().collect(Collectors.toMap(User::getId, Function.identity()));
-    }
-
-    private void isBlogLiked(Blog blog) {
-        UserDTO viewer = UserHolder.getUser();
-        blog.setIsLike(viewer != null && redis.opsForZSet()
-                .score(BLOG_LIKED_KEY + blog.getId(), viewer.getId().toString()) != null);
     }
 
     @Override
@@ -169,18 +171,18 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (blog == null) {
             return Result.fail("笔记不存在");
         }
-        String key = BLOG_LIKED_KEY + id;
+        RedisKeyBuild key = createRedisKey(BLOG_LIKED_KEY, id);
         String member = UserHolder.getUser().getId().toString();
         long base = historicalLikes(blog, key);
-        Double previous = redis.opsForZSet().score(key, member);
+        Double previous = redis.scoreForZSet(key, member);
         restoreOnRollback(key, member, previous);
         if (previous == null) {
-            redis.opsForZSet().add(key, member, System.currentTimeMillis());
+            redis.addForZSet(key, member, System.currentTimeMillis());
         } else {
-            redis.opsForZSet().remove(key, member);
+            redis.removeForZSet(key, member);
         }
         // 写绝对值而不是累加。上一次计数写入中断时，下次切换可以重新对齐。
-        int count = Math.toIntExact(base + redis.opsForZSet().zCard(key));
+        int count = Math.toIntExact(base + redis.sizeForZSet(key));
         if (!Objects.equals(blog.getLiked(), count)
                 && !lambdaUpdate().eq(Blog::getId, id).set(Blog::getLiked, count).update()) {
             throw new CityHubFrameException("更新点赞数失败");
@@ -188,19 +190,19 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         return Result.ok();
     }
 
-    private long historicalLikes(Blog blog, String key) {
+    private long historicalLikes(Blog blog, RedisKeyBuild key) {
         // 初始 SQL 只有历史赞总数，没有点赞人。首次操作时保留差额，不虚构排行榜成员。
-        String baseKey = BLOG_LIKE_BASE_KEY + blog.getId();
-        String saved = redis.opsForValue().get(baseKey);
+        RedisKeyBuild baseKey = createRedisKey(BLOG_LIKE_BASE_KEY, blog.getId());
+        Long saved = redis.get(baseKey, Long.class);
         if (saved != null) {
-            return Long.parseLong(saved);
+            return saved;
         }
-        long base = Math.max(0, Objects.requireNonNullElse(blog.getLiked(), 0) - redis.opsForZSet().zCard(key));
-        redis.opsForValue().set(baseKey, Long.toString(base));
+        long base = Math.max(0, Objects.requireNonNullElse(blog.getLiked(), 0) - redis.sizeForZSet(key));
+        redis.set(baseKey, base);
         return base;
     }
 
-    private void restoreOnRollback(String key, String member, Double previous) {
+    private void restoreOnRollback(RedisKeyBuild key, String member, Double previous) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public int getOrder() {
@@ -212,9 +214,9 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
             public void afterCompletion(int status) {
                 if (status == STATUS_ROLLED_BACK) {
                     if (previous == null) {
-                        redis.opsForZSet().remove(key, member);
+                        redis.removeForZSet(key, member);
                     } else {
-                        redis.opsForZSet().add(key, member, previous);
+                        redis.addForZSet(key, member, previous);
                     }
                 }
             }
@@ -226,8 +228,8 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (getById(id) == null) {
             return Result.fail("笔记不存在");
         }
-        Set<String> first = redis.opsForZSet().range(BLOG_LIKED_KEY + id, 0, 4);
-        if (first == null || first.isEmpty()) {
+        Set<String> first = redis.rangeForZSet(createRedisKey(BLOG_LIKED_KEY, id), 0, 4);
+        if (first.isEmpty()) {
             return Result.ok(List.of());
         }
         // 分片查询不保证 IN 的返回顺序，按点赞时间重新组装最早五位用户。
@@ -242,13 +244,13 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (max == null || max < 0 || offset == null || offset < 0) {
             return Result.fail("动态游标或偏移量无效");
         }
-        String key = FEED_KEY + UserHolder.getUser().getId();
-        var tuples = redis.opsForZSet().reverseRangeByScoreWithScores(key, 0, max, offset, FEED_PAGE_SIZE);
+        RedisKeyBuild key = createRedisKey(FEED_KEY, UserHolder.getUser().getId());
+        var tuples = redis.reverseRangeByScoreWithScores(key, 0, max, offset, FEED_PAGE_SIZE);
         ScrollResult result = new ScrollResult();
         result.setList(List.of());
         result.setMinTime(0L);
         result.setOffset(0);
-        if (tuples == null || tuples.isEmpty()) {
+        if (tuples.isEmpty()) {
             return Result.ok(result);
         }
 

@@ -1,32 +1,31 @@
 package com.cityhub;
 
-import jakarta.annotation.Resource;
 import com.cityhub.execute.RateLimitHandler;
-import com.cityhub.execute.RedisRateLimitHandler;
-import com.cityhub.operate.SlidingRateLimitOperate;
-import com.cityhub.operate.TokenBucketRateLimitOperate;
-import com.cityhub.ratelimit.extension.RateLimitEventListener;
-import com.cityhub.ratelimit.extension.RateLimitPenaltyPolicy;
+import com.cityhub.exception.CityHubFrameException;
 import com.cityhub.ratelimit.extension.RateLimitScene;
-import com.cityhub.redis.RedisCache;
-import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import jakarta.annotation.Resource;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @EnableAutoConfiguration
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        classes = {RedisRateLimitHandlerTest.class, RedisCache.class, RedisRateLimitHandler.class,
-                TokenBucketRateLimitOperate.class, SlidingRateLimitOperate.class,
-                RateLimitEventListener.class, RateLimitPenaltyPolicy.class},
-        properties = "prefix.distinction.name=rate-test-${random.uuid}")
+        classes = RedisRateLimitHandlerTest.class,
+        properties = {"prefix.distinction.name=rate-test-${random.uuid}", "rate-limit.user-max-attempts=1"})
 class RedisRateLimitHandlerTest {
     
     @Resource
     private RateLimitHandler rateLimitHandler;
 
     @Test
-    void test1() throws InterruptedException {
-        rateLimitHandler.execute(1L, 1987041610793484289L, RateLimitScene.SECKILL_ORDER);
+    void shouldLimitOrdersIndependentlyFromTokenRequests() {
+        long userId = 1987041610793484289L;
+        rateLimitHandler.execute(1L, userId, RateLimitScene.SECKILL_ORDER);
+        assertThrows(CityHubFrameException.class,
+                () -> rateLimitHandler.execute(1L, userId, RateLimitScene.SECKILL_ORDER));
+        rateLimitHandler.execute(1L, userId, RateLimitScene.ISSUE_TOKEN);
     }
    
 }

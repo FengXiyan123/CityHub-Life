@@ -1,6 +1,8 @@
 package com.cityhub.config;
 
 import com.cityhub.dto.Result;
+import com.cityhub.handle.RedissonDataHandle;
+import com.cityhub.lockinfo.LockInfoHandle;
 import com.cityhub.utils.UserHolder;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -11,7 +13,6 @@ import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -32,7 +33,8 @@ public class AdminOperationAspect {
     private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
     private static final JsonMapper JSON = JsonMapper.builder().addModule(new JavaTimeModule()).build();
     private final HttpServletRequest request;
-    private final StringRedisTemplate redis;
+    private final RedissonDataHandle redis;
+    private final LockInfoHandle lockNames;
 
     @Around(value = "@annotation(operation)", argNames = "point,operation")
     public Object execute(ProceedingJoinPoint point, AdminOperation operation) throws Throwable {
@@ -47,9 +49,8 @@ public class AdminOperationAspect {
                 byte[] payload = explicit ? requestId.getBytes(StandardCharsets.UTF_8)
                         : JSON.writeValueAsBytes(point.getArgs());
                 String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
-                String key = "cityhub:admin:" + operator + ":" + action + ":" + digest;
-                if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, "1",
-                        explicit ? 86400 : 10, TimeUnit.SECONDS))) {
+                String key = lockNames.simpleGetLockName("admin", operator.toString(), action, digest);
+                if (!redis.setIfAbsent(key, "1", explicit ? 86400 : 10, TimeUnit.SECONDS)) {
                     outcome = "duplicate";
                     return Result.fail("管理操作已提交，请勿重复提交");
                 }

@@ -1,75 +1,59 @@
 package com.cityhub.redis;
 
-import com.cityhub.exception.CityHubFrameException;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.geo.Distance;
+import org.springframework.data.geo.GeoResults;
+import org.springframework.data.geo.Point;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
+import org.springframework.data.redis.core.ZSetOperations.TypedTuple;
 import org.springframework.data.redis.core.script.RedisScript;
-import org.springframework.stereotype.Component;
+import org.springframework.data.redis.domain.geo.GeoReference;
 
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
-
-import static com.cityhub.constant.Constant.SPRING_INJECT_PREFIX_DISTINCTION_NAME;
 
 /**
  * @program:CityHub-Life重构版
- * @description: 统一 Redis 键前缀和序列化格式，不参与查询、加锁或回源决策
+ * @description: 对象以 JSON 存储，集合成员、Hash 字段和 Lua 参数均为原始字符串
  * @author:FengXiyan
  */
-@Component
-public class RedisCache {
-    // 独立于 Web 序列化配置，保留数值和时间类型，兼容历史详情快照。
-    private static final JsonMapper JSON = JsonMapper.builder().addModule(new JavaTimeModule()).build();
-    private final StringRedisTemplate redis;
-    private final String prefix;
+public interface RedisCache {
+    String fullKey(RedisKeyBuild key);
+    boolean hasKey(RedisKeyBuild key);
+    void del(RedisKeyBuild... keys);
+    boolean expire(RedisKeyBuild key, long ttl, TimeUnit unit);
 
-    public RedisCache(StringRedisTemplate redis, @Value(SPRING_INJECT_PREFIX_DISTINCTION_NAME) String prefix) {
-        this.redis = redis;
-        this.prefix = prefix + ":";
-    }
+    /** 未命中和历史空字符串返回 null，业务空值使用独立标记键。 */
+    <T> T get(RedisKeyBuild key, Class<T> type);
+    void set(RedisKeyBuild key, Object value);
+    void set(RedisKeyBuild key, Object value, long ttl, TimeUnit unit);
+    /** 计数器和占位标记使用原始字符串，供 Lua 直接读写。 */
+    boolean setIfAbsent(RedisKeyBuild key, String value, long ttl, TimeUnit unit);
+    <T> T execute(RedisScript<T> script, List<RedisKeyBuild> keys, String... args);
 
-    public <T> T get(RedisKeyBuild key, Class<T> type) {
-        String value = redis.opsForValue().get(fullKey(key));
-        if (value == null || value.isEmpty()) {
-            return null;
-        }
-        try {
-            return JSON.readValue(value, type);
-        } catch (JsonProcessingException e) {
-            throw new CityHubFrameException("缓存反序列化失败：" + key.getRelKey(), e);
-        }
-    }
+    Map<String, String> hashEntries(RedisKeyBuild key);
+    String getForHash(RedisKeyBuild key, String field);
+    void setBit(RedisKeyBuild key, long offset, boolean value);
+    long unsignedBits(RedisKeyBuild key, int width);
 
-    public void set(RedisKeyBuild key, Object value, long ttl, TimeUnit unit) {
-        try {
-            redis.opsForValue().set(fullKey(key), JSON.writeValueAsString(value), ttl, unit);
-        } catch (JsonProcessingException e) {
-            throw new CityHubFrameException("缓存序列化失败：" + key.getRelKey(), e);
-        }
-    }
+    void addForSet(RedisKeyBuild key, String... members);
+    void removeForSet(RedisKeyBuild key, String member);
+    Set<String> intersectForSet(RedisKeyBuild key, RedisKeyBuild other);
 
-    public boolean hasKey(RedisKeyBuild key) {
-        return Boolean.TRUE.equals(redis.hasKey(fullKey(key)));
-    }
+    void addForZSet(RedisKeyBuild key, String member, double score);
+    void removeForZSet(RedisKeyBuild key, String member);
+    Double scoreForZSet(RedisKeyBuild key, String member);
+    List<Boolean> membershipForZSets(List<RedisKeyBuild> keys, String member);
+    long sizeForZSet(RedisKeyBuild key);
+    Set<String> rangeForZSet(RedisKeyBuild key, long start, long end);
+    Set<TypedTuple<String>> reverseRangeByScoreWithScores(RedisKeyBuild key, double min, double max,
+                                                         long offset, long count);
 
-    public void del(RedisKeyBuild... keys) {
-        redis.delete(Arrays.stream(keys).map(this::fullKey).toList());
-    }
-
-    public boolean setIfAbsent(RedisKeyBuild key, String value, long ttl, TimeUnit unit) {
-        return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(fullKey(key), value, ttl, unit));
-    }
-
-    /** 脚本和普通读写必须共用前缀，所有参数按字符串传递，避免长整型 ID 丢失精度。 */
-    public <T> T execute(RedisScript<T> script, List<RedisKeyBuild> keys, String... args) {
-        return redis.execute(script, keys.stream().map(this::fullKey).toList(), (Object[]) args);
-    }
-
-    public String fullKey(RedisKeyBuild key) {
-        return prefix + key.getRelKey();
-    }
+    void geoAdd(RedisKeyBuild key, Point point, String member);
+    void geoRemove(RedisKeyBuild key, String member);
+    void geoReplace(RedisKeyBuild key, List<GeoLocation<String>> locations);
+    GeoResults<GeoLocation<String>> geoSearch(RedisKeyBuild key, GeoReference<String> center,
+                                             Distance distance, GeoSearchCommandArgs args);
 }

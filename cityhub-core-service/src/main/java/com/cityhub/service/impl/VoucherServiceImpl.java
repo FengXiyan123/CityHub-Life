@@ -1,6 +1,5 @@
 package com.cityhub.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.cityhub.bloom.BloomFilterHandlerFactory;
@@ -34,6 +33,7 @@ import com.cityhub.redis.RedisKeyManage;
 import com.cityhub.service.ISeckillVoucherService;
 import com.cityhub.service.IVoucherService;
 import com.cityhub.task.VoucherAllocationTask.StockReleased;
+import com.cityhub.toolkit.SnowflakeIdGenerator;
 import com.cityhub.utils.UserHolder;
 import com.cityhub.vo.GetSubscribeStatusVo;
 import lombok.RequiredArgsConstructor;
@@ -41,7 +41,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -67,6 +66,7 @@ import static com.cityhub.redis.RedisKeyBuild.createRedisKey;
 @Slf4j
 @Service
 public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> implements IVoucherService {
+    private final SnowflakeIdGenerator idGenerator;
     private final SeckillVoucherMapper seckillMapper;
     private final ShopMapper shops;
     private final ServiceLockTool serviceLockTool;
@@ -77,7 +77,6 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     private final VoucherSubscribeOperate subscriptions;
     private final ApplicationEventPublisher events;
     private final RedisCache redisCache;
-    private final StringRedisTemplate redis;
 
     private final VoucherReminderQueue reminderQueue;
     
@@ -87,7 +86,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
                 voucherDto.getPayValue(), voucherDto.getActualValue());
         Voucher voucher = new Voucher();
         BeanUtils.copyProperties(voucherDto, voucher);
-        voucher.setId(IdWorker.getId()).setType(0);
+        voucher.setId(idGenerator.nextId()).setType(0);
         if (!save(voucher)) {
             throw new CityHubFrameException("保存普通优惠券失败");
         }
@@ -114,7 +113,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         if (dto.getStock() == null || dto.getStock() < 0) {
             throw new CityHubFrameException("库存不能为负或为空");
         }
-        long id = IdWorker.getId();
+        long id = idGenerator.nextId();
         RLock lock = serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_LOCK, id);
         serviceLockTool.lockForTransaction(lock);
         serviceLockTool.lockForTransaction(serviceLockTool.getLock(LockType.Write, UPDATE_SECKILL_VOUCHER_STOCK_LOCK, id));
@@ -123,7 +122,7 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         Voucher voucher = new Voucher().setId(id).setShopId(dto.getShopId()).setType(1)
                 .setTitle(dto.getTitle()).setSubTitle(dto.getSubTitle()).setRules(dto.getRules())
                 .setPayValue(dto.getPayValue()).setActualValue(dto.getActualValue()).setStatus(dto.getStatus());
-        SeckillVoucher sale = new SeckillVoucher().setId(IdWorker.getId()).setVoucherId(id)
+        SeckillVoucher sale = new SeckillVoucher().setId(idGenerator.nextId()).setVoucherId(id)
                 .setInitStock(dto.getStock()).setStock(dto.getStock())
                 .setBeginTime(dto.getBeginTime()).setEndTime(dto.getEndTime())
                 .setAllowedLevels(dto.getAllowedLevels()).setMinLevel(dto.getMinLevel());
@@ -292,8 +291,8 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         }
         // 不能把尚在 Kafka 中排队的预扣份额减掉，重建库存时也会扣除同一批预扣。
         long remaining = (long) sale.getStock() + delta;
-        String pending = redisCache.fullKey(createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, id));
-        long available = remaining - redis.opsForZSet().zCard(pending);
+        var pending = createRedisKey(RedisKeyManage.SECKILL_PENDING_TAG_KEY, id);
+        long available = remaining - redisCache.sizeForZSet(pending);
         var stockKey = createRedisKey(RedisKeyManage.SECKILL_STOCK_TAG_KEY, id);
         Integer oldRedisStock = redisCache.get(stockKey, Integer.class);
         if (available < 0 || remaining > Integer.MAX_VALUE || (oldRedisStock != null && (long) oldRedisStock + delta < 0)) {

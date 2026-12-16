@@ -1,12 +1,12 @@
 package com.cityhub.config;
 
-import jakarta.annotation.Resource;
+import com.cityhub.redis.RedisCache;
 import com.cityhub.utils.LoginInterceptor;
 import com.cityhub.utils.RefreshTokenInterceptor;
 import com.cityhub.utils.SystemConstants;
+import jakarta.annotation.Resource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
@@ -21,7 +21,7 @@ import java.util.Set;
 public class MvcConfig implements WebMvcConfigurer {
 
     @Resource
-    private StringRedisTemplate stringRedisTemplate;
+    private RedisCache redisCache;
 
     @Value("${cityhub.admin.user-ids:}")
     private Set<Long> adminUserIds;
@@ -44,6 +44,6 @@ public class MvcConfig implements WebMvcConfigurer {
                         "/user/logout" // 会话过期或重复退出时也返回成功
                 ).order(1);
         // token刷新的拦截器
-        registry.addInterceptor(new RefreshTokenInterceptor(stringRedisTemplate)).addPathPatterns("/**").order(0);
+        registry.addInterceptor(new RefreshTokenInterceptor(redisCache)).addPathPatterns("/**").order(0);
     }
 }
