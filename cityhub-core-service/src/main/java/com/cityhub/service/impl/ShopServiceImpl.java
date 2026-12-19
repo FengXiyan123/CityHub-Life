@@ -18,12 +18,11 @@ import com.cityhub.service.IShopService;
 import com.cityhub.toolkit.SnowflakeIdGenerator;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RLock;
-import org.springframework.data.geo.Distance;
+import org.springframework.data.geo.Circle;
 import org.springframework.data.geo.GeoResult;
 import org.springframework.data.geo.GeoResults;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
-import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
-import org.springframework.data.redis.domain.geo.GeoReference;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoRadiusCommandArgs;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -54,7 +53,7 @@ import static com.cityhub.utils.SystemConstants.MAX_PAGE_SIZE;
 @RequiredArgsConstructor
 @Service
 public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IShopService {
-    private static final Distance NEARBY_RADIUS = new Distance(5000);
+    private static final double NEARBY_RADIUS_METERS = 5000;
     private final SnowflakeIdGenerator idGenerator;
     private final RedisCache redisCache;
     private final BloomFilterHandlerFactory bloomFilterHandlerFactory;
@@ -221,12 +220,13 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         long end = (long) current * DEFAULT_PAGE_SIZE;
         long from = end - DEFAULT_PAGE_SIZE;
         RedisKeyBuild key = RedisKeyBuild.createRedisKey(RedisKeyManage.SHOP_GEO_KEY, typeId);
-        GeoReference<String> center = GeoReference.fromCoordinate(x, y);
-        GeoSearchCommandArgs args = GeoSearchCommandArgs.newGeoSearchArgs()
+        // 本地 Redis 6.0 不支持 GEOSEARCH，圆形范围统一使用 GEORADIUS。
+        Circle area = new Circle(x, y, NEARBY_RADIUS_METERS);
+        GeoRadiusCommandArgs args = GeoRadiusCommandArgs.newGeoRadiusArgs()
                 .includeDistance().sortAscending().limit(end + 1);
-        GeoResults<GeoLocation<String>> results = redisCache.geoSearch(key, center, NEARBY_RADIUS, args);
+        GeoResults<GeoLocation<String>> results = redisCache.geoRadius(key, area, args);
         if ((results == null || results.getContent().isEmpty()) && geoIndex.restoreIfMissing(typeId)) {
-            results = redisCache.geoSearch(key, center, NEARBY_RADIUS, args);
+            results = redisCache.geoRadius(key, area, args);
         }
         if (results == null || results.getContent().size() <= from) {
             return Result.ok(List.of());
@@ -235,8 +235,8 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         // 多取一条判断分页边界。同距商铺跨页时，避免 Redis COUNT 截断后无法按 ID 稳定排序。
         List<GeoResult<GeoLocation<String>>> hits = results.getContent();
         if (hits.size() > end && hits.get((int) end - 1).getDistance().equals(hits.get((int) end).getDistance())) {
-            results = redisCache.geoSearch(key, center, NEARBY_RADIUS,
-                    GeoSearchCommandArgs.newGeoSearchArgs().includeDistance().sortAscending());
+            results = redisCache.geoRadius(key, area,
+                    GeoRadiusCommandArgs.newGeoRadiusArgs().includeDistance().sortAscending());
             hits = results == null ? List.of() : results.getContent();
         }
         var nearby = hits.stream().map(hit -> new NearbyShop(
