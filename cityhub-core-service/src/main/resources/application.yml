@@ -1,10 +1,13 @@
 server:
   port: 8081
 spring:
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
   application:
     name: cityhub-life
   main:
-    allow-bean-definition-overriding: true
     allow-circular-references: true  
   datasource:
     driver-class-name: org.apache.shardingsphere.driver.ShardingSphereDriver
@@ -14,6 +17,7 @@ spring:
       database: 0
       host: 127.0.0.1
       port: 6379
+      password: root
   mvc:
     pathmatch:
       matching-strategy: ant_path_matcher
@@ -34,21 +38,36 @@ spring:
     consumer:
       #默认的消费组ID
       group-id: create_voucher_order
-      #是否自动提交offset - 改为自动提交
-      enable-auto-commit: true
-      #提交offset延时
-      auto-commit-interval: 200
+      # 由监听容器在业务处理完成后提交位点。
+      enable-auto-commit: false
       # 当kafka中没有初始offset或offset超出范围时将自动重置offset
       # earliest:重置为分区中最小的offset;
       # latest:重置为分区中最新的offset(消费分区中新产生的数据);
       # none:只要有一个分区不存在已提交的offset,就抛出异常;
       auto-offset-reset: latest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer  
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: manual_immediate
+cityhub:
+  mq:
+    consumer:
+      retries: 3
+      backoff-ms: 1000
+    invalidation:
+      # 与旧实例混跑时可切回扁平消息；新版消费端兼容两种格式。
+      legacy: false
+    order:
+      legacy: false
+  admin:
+    # 逗号分隔的管理员用户 ID，未配置时禁止所有管理操作。
+    user-ids: ${CITYHUB_ADMIN_USER_IDS:}
+  upload:
+    blog-dir: ${CITYHUB_BLOG_DIR:${user.home}/.cityhub-life/blogs}
 mybatis-plus:
   type-aliases-package: com.cityhub.entity # 别名扫描包
   configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
     local-cache-scope: statement
 logging:
   level:
@@ -56,6 +75,62 @@ logging:
     AUDIT: INFO
   pattern:
     dateformat: mm:ss.SSS
+rate-limit:
+  # 默认使用令牌桶；切换算法后使用独立的 Redis 键。
+  enable-sliding-window: false
+  ip-window-millis: 5000
+  ip-max-attempts: 3
+  user-window-millis: 60000
+  user-max-attempts: 5
+  # issue 和 seckill 可分别覆盖上述四项，未设置的项继承全局值。
+  issue: {}
+  seckill: {}
+  ip-whitelist: []
+  user-whitelist: []
+  enable-penalty: false
+  violation-window-seconds: 60
+  ip-block-threshold: 5
+  user-block-threshold: 5
+  ip-block-ttl-seconds: 300
+  user-block-ttl-seconds: 300
+delay:
+  queue:
+    # 同一组实例保持一致。缩减分片前先排空待迁移的队列。
+    isolation-region-count: 5
+    workers-per-topic: 2
+    batch-size: 50
+    visibility-ms: 60000
+    retry-ms: 5000
+seckill:
+  reconciliation:
+    interval-ms: 10000
+    order-age-seconds: 120
+  reminder:
+    ahead-seconds: 120
+    scan-ms: 1000
+    dedup-seconds: 1800
+    default-min-level: 1
+    max-users: 1000
+    top-buyers-enabled: true
+    top-buyers-days: 30
+    top-buyers-count: 200
+  subscription:
+    retry-delay-ms: 5000
+    retry-scan-ms: 1000
+  access-token:
+    enabled: true
+    ttl-seconds: 60
+  message-delay-ms: 10000
+  pending-scan-ms: 30000
+  rollback:
+    max-attempts: 3
+    initial-backoff-ms: 200
+    max-backoff-ms: 1000
+cache:
+  invalidation:
+    max-retries: 3
+    initial-backoff-ms: 200
+    max-backoff-ms: 5000
 bloom-filter:
   filters:
     shop:
@@ -67,6 +142,14 @@ bloom-filter:
       expected-insertions: 100000
       false-probability: 0.01
 management:
+  # 独立管理端口仅监听本机，不经过业务会话拦截器。
+  server:
+    address: 127.0.0.1
+    port: ${CITYHUB_MANAGEMENT_PORT:9081}
+  prometheus:
+    metrics:
+      export:
+        enabled: true
   endpoints:
     web:
       exposure:
