@@ -112,13 +112,73 @@ public class ReconciliationTaskServiceImpl implements IReconciliationTaskService
                 }
                 cursor = page.get(page.size() - 1).getId();
             }
+            failures += reconcileCompensations();
             if (failures > 0) {
-                throw new CityHubFrameException("本轮有 " + failures + " 张券对账失败，请查看日志");
+                throw new CityHubFrameException("本轮有 " + failures + " 项对账失败，请查看日志");
             }
             return true;
         } finally {
             task.unlock();
         }
+    }
+
+    /**
+     * 超时或事务失败的预扣可能从未生成订单，不能只由订单表驱动对账。
+     * 每轮跨分片取一批恢复流水，避免对每张券都扫描全部日志分表。
+     */
+    private int reconcileCompensations() {
+        List<VoucherReconcileLog> pending = logs.selectList(Wrappers.<VoucherReconcileLog>lambdaQuery()
+                .eq(VoucherReconcileLog::getReconciliationStatus, ReconciliationStatus.PENDING.getCode())
+                .eq(VoucherReconcileLog::getLogType, LogType.RESTORE.getCode())
+                .in(VoucherReconcileLog::getBusinessType, BusinessType.TIMEOUT.getCode(), BusinessType.FAIL.getCode())
+                .lt(VoucherReconcileLog::getCreateTime, LocalDateTime.now().minusSeconds(orderAgeSeconds))
+                .orderByAsc(VoucherReconcileLog::getCreateTime, VoucherReconcileLog::getId).last("LIMIT 200"));
+        int failures = 0;
+        for (VoucherReconcileLog entry : pending) {
+            RLock lock = locks.getLock(LockType.Reentrant, SECKILL_VOUCHER_ORDER + ":" + entry.getVoucherId(),
+                    entry.getUserId());
+            if (!lock.tryLock()) {
+                continue;
+            }
+            try {
+                ReconciliationStatus status = checkCompensation(entry);
+                int updated = logs.update(null, Wrappers.<VoucherReconcileLog>lambdaUpdate()
+                        .eq(VoucherReconcileLog::getOrderId, entry.getOrderId())
+                        .eq(VoucherReconcileLog::getId, entry.getId())
+                        .eq(VoucherReconcileLog::getReconciliationStatus, ReconciliationStatus.PENDING.getCode())
+                        .set(VoucherReconcileLog::getReconciliationStatus, status.getCode()));
+                if (updated == 1) {
+                    metrics.count("reconciliation", status.name().toLowerCase(java.util.Locale.ROOT));
+                }
+            } catch (RuntimeException ex) {
+                failures++;
+                metrics.count("reconciliation", "error");
+                log.error("补偿流水核对失败，保留待处理状态 orderId={} traceId={}",
+                        entry.getOrderId(), entry.getTraceId(), ex);
+            } finally {
+                lock.unlock();
+            }
+        }
+        return failures;
+    }
+
+    private ReconciliationStatus checkCompensation(VoucherReconcileLog entry) {
+        if (entry.getTraceId() == null || entry.getBeforeQty() == null || entry.getAfterQty() == null
+                || !Integer.valueOf(1).equals(entry.getChangeQty()) || entry.getBeforeQty() + 1 != entry.getAfterQty()
+                || orders.exists(Wrappers.<VoucherOrder>lambdaQuery()
+                .eq(VoucherOrder::getId, entry.getOrderId()).eq(VoucherOrder::getUserId, entry.getUserId())
+                .eq(VoucherOrder::getVoucherId, entry.getVoucherId()))) {
+            return ReconciliationStatus.ABNORMAL;
+        }
+        // 重新抢购可能已经占用同一用户券，不能仅凭用户在已购集合中就认定旧补偿失败。
+        String owner = cache.getForHash(createRedisKey(SECKILL_CLAIM_OWNER_TAG_KEY, entry.getVoucherId()),
+                entry.getUserId().toString());
+        String raw = cache.getForHash(createRedisKey(SECKILL_TRACE_LOG_TAG_KEY, entry.getVoucherId()),
+                entry.getTraceId().toString());
+        if (entry.getOrderId().toString().equals(owner) || raw == null) {
+            return ReconciliationStatus.INCONSISTENT;
+        }
+        return compareTrace(entry, raw);
     }
 
     @Override
@@ -186,22 +246,29 @@ public class ReconciliationTaskServiceImpl implements IReconciliationTaskService
             if (raw == null) {
                 throw new IllegalStateException("补写后无法读取 Redis 流水");
             }
-            try {
-                RedisTraceLogModel model = JSON.readValue(raw, RedisTraceLogModel.class);
-                if (model == null || !field.equals(model.getTraceId()) || !order.getId().toString().equals(model.getOrderId())
-                        || !order.getUserId().toString().equals(model.getUserId())
-                        || !order.getVoucherId().toString().equals(model.getVoucherId())
-                        || !entry.getLogType().toString().equals(model.getLogType())
-                        || !Objects.equals(entry.getBeforeQty(), model.getBeforeQty())
-                        || !Objects.equals(entry.getAfterQty(), model.getAfterQty())
-                        || !Objects.equals(entry.getChangeQty(), model.getChangeQty())) {
-                    return ReconciliationStatus.INCONSISTENT;
-                }
-            } catch (JsonProcessingException ex) {
-                return ReconciliationStatus.INCONSISTENT;
+            ReconciliationStatus status = compareTrace(entry, raw);
+            if (status != ReconciliationStatus.CONSISTENT) {
+                return status;
             }
         }
         return ReconciliationStatus.CONSISTENT;
+    }
+
+    private ReconciliationStatus compareTrace(VoucherReconcileLog entry, String raw) {
+        try {
+            RedisTraceLogModel model = JSON.readValue(raw, RedisTraceLogModel.class);
+            boolean matches = model != null && entry.getTraceId().toString().equals(model.getTraceId())
+                    && entry.getOrderId().toString().equals(model.getOrderId())
+                    && entry.getUserId().toString().equals(model.getUserId())
+                    && entry.getVoucherId().toString().equals(model.getVoucherId())
+                    && entry.getLogType().toString().equals(model.getLogType())
+                    && Objects.equals(entry.getBeforeQty(), model.getBeforeQty())
+                    && Objects.equals(entry.getAfterQty(), model.getAfterQty())
+                    && Objects.equals(entry.getChangeQty(), model.getChangeQty());
+            return matches ? ReconciliationStatus.CONSISTENT : ReconciliationStatus.INCONSISTENT;
+        } catch (JsonProcessingException ex) {
+            return ReconciliationStatus.INCONSISTENT;
+        }
     }
 
     private void checkAvailableStock(Long voucherId) {
