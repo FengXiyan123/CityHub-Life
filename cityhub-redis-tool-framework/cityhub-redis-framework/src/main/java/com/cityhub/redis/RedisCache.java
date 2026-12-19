@@ -1,9 +1,11 @@
 package com.cityhub.redis;
 
+import org.springframework.data.geo.Circle;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoRadiusCommandArgs;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
 import org.springframework.data.redis.core.ZSetOperations.TypedTuple;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -54,6 +56,7 @@ public interface RedisCache {
     void geoAdd(RedisKeyBuild key, Point point, String member);
     void geoRemove(RedisKeyBuild key, String member);
     void geoReplace(RedisKeyBuild key, List<GeoLocation<String>> locations);
+    GeoResults<GeoLocation<String>> geoRadius(RedisKeyBuild key, Circle area, GeoRadiusCommandArgs args);
     GeoResults<GeoLocation<String>> geoSearch(RedisKeyBuild key, GeoReference<String> center,
                                              Distance distance, GeoSearchCommandArgs args);
 }

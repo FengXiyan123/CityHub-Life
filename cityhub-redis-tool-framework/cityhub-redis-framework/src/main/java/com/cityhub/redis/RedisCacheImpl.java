@@ -4,11 +4,13 @@ import com.cityhub.exception.CityHubFrameException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.springframework.data.geo.Circle;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.BitFieldSubCommands;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoLocation;
+import org.springframework.data.redis.connection.RedisGeoCommands.GeoRadiusCommandArgs;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -216,6 +218,11 @@ public class RedisCacheImpl implements RedisCache {
         } finally {
             redis.delete(staging);
         }
+    }
+
+    @Override
+    public GeoResults<GeoLocation<String>> geoRadius(RedisKeyBuild key, Circle area, GeoRadiusCommandArgs args) {
+        return redis.opsForGeo().radius(fullKey(key), area, args);
     }
 
     @Override
