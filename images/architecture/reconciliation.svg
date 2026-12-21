@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="338" viewBox="0 0 1020 338">
+  <title>异常预扣的确认、回滚与对账</title>
+  <rect width="1020" height="338" fill="#fff"/>
+  <g font-family="Arial, PingFang SC, Microsoft YaHei, Hiragino Sans GB, sans-serif" font-size="18" fill="#182e31">
+    <text x="30" y="39" font-size="22" font-weight="bold">异常预扣如何处理</text>
+    <text x="262" y="38" font-size="16" fill="#496664">发送失败、消费超时、写库失败或巡检发现超时流水</text>
+    <rect x="30" y="109" width="224" height="106" rx="10" fill="#006b63"/>
+    <g fill="#fff" text-anchor="middle">
+      <text x="142" y="151" font-weight="bold">核对订单与流水</text><text x="142" y="181" font-size="16">订单号、用户、券、UUID</text>
+    </g>
+    <path d="M254 162H292V88H334M292 162H334M292 162V236H334" fill="none" stroke="#679c93" stroke-width="2"/>
+    <g fill="#679c93"><path d="M326 82l10 6-10 6zM326 156l10 6-10 6zM326 230l10 6-10 6z"/></g>
+    <rect x="336" y="59" width="654" height="58" rx="8" fill="#e3f5f1"/>
+    <rect x="336" y="133" width="654" height="58" rx="8" fill="#fff0e5"/>
+    <rect x="336" y="207" width="654" height="58" rx="8" fill="#f0f4f5"/>
+    <g font-weight="bold">
+      <text x="356" y="95" fill="#006b63">本单已提交</text>
+      <text x="356" y="169" fill="#a33f15">本单未落库，预扣仍归本单</text>
+      <text x="356" y="243">资格已属于后续订单</text>
+    </g>
+    <g font-size="17">
+      <text x="621" y="94">补做确认，清理已处理的待确认记录</text>
+      <text x="621" y="168">撤销原预扣，恢复库存并记录恢复流水</text>
+      <text x="621" y="242">保留新单的领取资格，避免旧消息误删</text>
+    </g>
+    <path d="M30 287H990" stroke="#cddfdb"/>
+    <text x="30" y="318" fill="#006b63" font-weight="bold">定时对账</text>
+    <text x="150" y="318" font-size="17">核对订单、库存与扣减 / 恢复流水，补写缺失记录，对偏差库存触发重建。</text>
+  </g>
+</svg>

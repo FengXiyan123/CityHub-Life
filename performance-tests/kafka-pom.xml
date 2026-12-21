@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 仅用于本机压测的独立 Kafka 进程，不参与 CityHub 的 Maven 模块构建。 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.cityhub</groupId>
+    <artifactId>local-performance-kafka</artifactId>
+    <version>1</version>
+    <dependencies>
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka_2.13</artifactId>
+            <version>3.9.1</version>
+        </dependency>
+    </dependencies>
+</project>

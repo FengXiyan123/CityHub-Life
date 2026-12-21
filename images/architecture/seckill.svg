@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="460" viewBox="0 0 1020 460">
+  <title>抢购请求受理和异步落单的成功路径</title>
+  <defs>
+    <marker id="a" refX="9" refY="5" markerWidth="6" markerHeight="6" viewBox="0 0 10 10" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#006b63"/></marker>
+  </defs>
+  <rect width="1020" height="460" fill="white"/>
+  <g font-family="Arial, PingFang SC, Microsoft YaHei, Hiragino Sans GB, sans-serif" text-anchor="middle" font-size="17" fill="#182e31">
+    <rect x="24" y="22" width="972" height="52" rx="10" fill="#006b63"/>
+    <g fill="#fff" font-size="19" font-weight="bold">
+      <text x="113" y="55">客户端</text><text x="311" y="55">抢购服务</text><text x="510" y="55">Redis</text>
+      <text x="709" y="55">Kafka</text><text x="907" y="55">订单消费者</text>
+    </g>
+    <path d="M113 74V436M311 74V436M510 74V436M709 74V436M907 74V436" stroke="#bad4cf" stroke-width="2" stroke-dasharray="5 5"/>
+    <rect x="30" y="217" width="340" height="56" fill="#fff0e5" rx="8"/>
+    <rect x="30" y="379" width="340" height="56" fill="#e3f5f1" rx="8"/>
+    <g stroke="#006b63" stroke-width="2" fill="none" marker-end="url(#a)">
+      <path d="M113 118H310"/><path d="M311 118H509"/>
+      <path d="M510 160H114" stroke-dasharray="6 4"/>
+      <path d="M113 204H310"/><path d="M311 204H509"/><path d="M311 254H114" stroke-dasharray="6 4"/>
+      <path d="M311 215H390V254H708"/><path d="M709 300H906"/>
+      <path d="M907 345H510"/><path d="M113 365H310"/><path d="M311 418H114" stroke-dasharray="6 4"/>
+    </g>
+    <text x="212" y="108">申请抢购令牌</text><text x="411" y="108">限流后签发</text>
+    <rect x="243" y="129" width="136" height="27" fill="white"/><text x="311" y="151">返回一次性令牌</text>
+    <text x="212" y="194">携令牌下单</text><text x="411" y="194">核销令牌、预扣</text>
+    <text x="212" y="243" fill="#a33f15" font-weight="bold">已受理，返回订单号</text>
+    <rect x="426" y="223" width="167" height="26" fill="white"/><text x="510" y="244">异步发送订单消息</text>
+    <text x="808" y="290">按分区消费</text>
+    <rect x="559" y="315" width="300" height="26" fill="white"/><text x="709" y="335">MySQL 提交成功后确认预扣</text>
+    <text x="212" y="355">轮询本人订单</text>
+    <text x="212" y="406" fill="#006b63" font-weight="bold">查到有效订单，领取成功</text>
+    <text x="698" y="409" font-size="16" fill="#496664">结果不明确时只重查订单，避免重复提交抢购。</text>
+  </g>
+</svg>

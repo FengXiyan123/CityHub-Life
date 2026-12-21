@@ -1,0 +1,3 @@
+setup 30
+sale smoke 20 10 10
+audit

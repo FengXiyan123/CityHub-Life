@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="308" viewBox="0 0 1020 308">
+  <title>商铺和秒杀券的缓存读取与失效</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#39766f"/></marker>
+  </defs>
+  <rect width="1020" height="308" fill="#fff"/>
+  <g font-family="Arial, PingFang SC, Microsoft YaHei, Hiragino Sans GB, sans-serif" font-size="18" fill="#182e31">
+    <text x="30" y="38" font-size="22" font-weight="bold">详情读取</text>
+    <text x="165" y="37" fill="#496664" font-size="16">命中即返回，未命中才进入下一步</text>
+    <g stroke="#39766f" fill="none" stroke-width="2" marker-end="url(#arrow)">
+      <path d="M162 97H248"/><path d="M162 174H194"/><path d="M326 174H358"/>
+      <path d="M379 97H515V133H552"/><path d="M490 174H515V133H552"/><path d="M790 133H839"/>
+    </g>
+    <g fill="#006b63">
+      <rect x="30" y="71" width="132" height="52" rx="9"/><rect x="30" y="148" width="132" height="52" rx="9"/>
+    </g>
+    <g fill="#e3f5f1" stroke="#a6d6cc">
+      <rect x="249" y="71" width="130" height="52" rx="9"/><rect x="195" y="148" width="131" height="52" rx="9"/>
+      <rect x="359" y="148" width="131" height="52" rx="9"/><rect x="840" y="90" width="150" height="86" rx="9"/>
+    </g>
+    <rect x="553" y="80" width="237" height="106" rx="10" fill="#f2f6f6" stroke="#cddfdb"/>
+    <g text-anchor="middle">
+      <text x="96" y="104" fill="#fff">商铺详情</text><text x="96" y="181" fill="#fff">秒杀券详情</text>
+      <text x="314" y="104">Redis</text><text x="260" y="181">Caffeine</text><text x="425" y="181">Redis</text>
+      <text x="672" y="112" font-weight="bold">过滤无效请求</text>
+      <text x="672" y="140" font-size="16">布隆过滤器与空值标记</text><text x="672" y="166" font-size="16">按 ID 加锁后再次查缓存</text>
+      <text x="915" y="127" font-weight="bold">MySQL</text><text x="915" y="154" font-size="16">查库并回填</text>
+    </g>
+    <rect x="30" y="228" width="960" height="56" rx="9" fill="#fff0e5"/>
+    <text x="50" y="263" fill="#a33f15" font-weight="bold">券详情变更</text>
+    <text x="193" y="263">清理旧快照</text><text x="378" y="263">Kafka 广播</text><text x="562" y="263">各实例清理 Caffeine，库存键单独维护</text>
+    <path d="M296 256h56m-9-7 9 7-9 7M482 256h56m-9-7 9 7-9 7" fill="none" stroke="#b54415" stroke-width="2"/>
+  </g>
+</svg>

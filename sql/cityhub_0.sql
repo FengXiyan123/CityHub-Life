@@ -661,7 +661,8 @@ CREATE TABLE `tb_voucher_reconcile_log_0` (
                                               PRIMARY KEY (`id`) USING BTREE,
                                               KEY `idx_order_id` (`order_id`) USING BTREE,
                                               KEY `idx_message_id` (`message_id`) USING BTREE,
-                                              KEY `idx_trace_id` (`trace_id`)
+                                              KEY `idx_trace_id` (`trace_id`),
+                                              KEY `idx_pending_restore` (`reconciliation_status`,`log_type`,`create_time`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci ROW_FORMAT=COMPACT;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -700,7 +701,8 @@ CREATE TABLE `tb_voucher_reconcile_log_1` (
                                               PRIMARY KEY (`id`) USING BTREE,
                                               KEY `idx_order_id` (`order_id`) USING BTREE,
                                               KEY `idx_message_id` (`message_id`) USING BTREE,
-                                              KEY `idx_trace_id` (`trace_id`)
+                                              KEY `idx_trace_id` (`trace_id`),
+                                              KEY `idx_pending_restore` (`reconciliation_status`,`log_type`,`create_time`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci ROW_FORMAT=COMPACT;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
