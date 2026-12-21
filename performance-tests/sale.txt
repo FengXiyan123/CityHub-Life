@@ -1,0 +1,15 @@
+# 每个场景新建券，账号复用。速率为 0 时按并发槽尽快发送。
+setup 10000
+sale small 1000 100 100
+sale middle 5000 500 500
+sale hot 10000 1000 1000
+sale full 5000 5000 300
+sale paced100 5000 5000 200 100
+sale dup 1000 2000 100 100 1 2
+sale multi 10000 5000 500 0 10
+sale paced200 5000 5000 200 200
+sale paced300 5000 5000 300 300
+sale paced500 5000 5000 300 500
+sale paced1000 5000 5000 500 1000
+sale confirm 10000 10000 200 180
+audit
