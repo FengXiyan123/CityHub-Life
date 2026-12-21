@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="310" viewBox="0 0 1020 310">
+  <title>订单缓存未命中后，通过订单路由表定位双库中的订单表</title>
+  <rect width="1020" height="310" fill="#fff"/>
+  <g font-family="Arial, PingFang SC, Microsoft YaHei, Hiragino Sans GB, sans-serif" font-size="18" fill="#182e31">
+    <text x="30" y="38" font-size="22" font-weight="bold">按订单号查单</text>
+    <text x="220" y="37" fill="#496664" font-size="16">订单缓存未命中时的分片路由示例</text>
+    <rect x="30" y="80" width="230" height="176" rx="10" fill="#e3f5f1"/>
+    <rect x="299" y="80" width="238" height="176" rx="10" fill="#f0f4f5"/>
+    <path d="M260 168H294M537 168H575V224H610" stroke="#006b63" stroke-width="2.5" fill="none"/>
+    <path d="M285 162l10 6-10 6zM603 218l10 6-10 6z" fill="#006b63"/>
+    <g text-anchor="middle">
+      <text x="145" y="118" font-size="19" font-weight="bold" fill="#006b63">查询订单路由表</text>
+      <text x="145" y="161">order_id</text>
+      <path d="M60 181H230" stroke="#aad6cd"/>
+      <text x="145" y="210" font-size="16">取回用户 ID 和券 ID</text><text x="145" y="235" font-size="16">校验订单归属</text>
+      <text x="418" y="118" font-size="19" font-weight="bold">计算订单位置</text>
+      <text x="418" y="160">用户 103 → 分库 1</text><text x="418" y="198">券 26 → 分表 0</text>
+      <text x="418" y="234" font-size="15" fill="#496664">分别对 2 取余</text>
+      <text x="799" y="72" fill="#496664" font-size="16">tb_voucher_order</text>
+      <rect x="614" y="90" width="376" height="69" rx="9" fill="#f0f4f5"/>
+      <rect x="614" y="190" width="376" height="69" rx="9" fill="#e3f5f1"/>
+      <rect x="750" y="200" width="116" height="49" rx="7" fill="#006b63"/>
+      <text x="679" y="131">cityhub_0</text><text x="679" y="231" font-weight="bold" fill="#006b63">cityhub_1</text>
+      <text x="808" y="131">分表 0</text><text x="808" y="231" fill="#fff" font-weight="bold">分表 0</text>
+      <text x="926" y="131">分表 1</text><text x="926" y="231">分表 1</text>
+      <text x="802" y="290" font-size="16" fill="#006b63">命中 cityhub_1.tb_voucher_order_0</text>
+    </g>
+  </g>
+</svg>
